@@ -94,9 +94,9 @@ flowchart TB
   end
 
   subgraph Server["FastAPI Backend (No Raw Profile or PII)"]
-    API["Pydantic extra='forbid' + Rate Limit + Request ID Dedup (app.py)"]
-    Cohort["Synthetic Cohort Engine (50,000 rows, k-anonymity fallback)"]
-    LDP["LDP Marginal Estimator (clipped [0, n], reliable gating)"]
+    API["Pydantic extra='forbid' + Rate Limit + Request ID Dedup (schemas.py, middleware.py, routes.py)"]
+    Cohort["Synthetic Cohort Engine (50,000 rows, k-anonymity fallback — cohort.py)"]
+    LDP["LDP Marginal Estimator (clipped [0, n], reliable gating — ldp.py)"]
 
     API --> Cohort
     API --> LDP
@@ -159,7 +159,7 @@ npm run test:e2e
 ```
 
 Verified suite counts:
-- **Backend (`pytest`):** 66 passed
+- **Backend (`pytest`):** 103 passed
 - **Frontend unit (`vitest`):** 34 passed across 8 test files (plus `tsc --noEmit`)
 - **Production browser E2E (`playwright`):** 8 passed
 
@@ -178,7 +178,7 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 - `frontend/src/storage/` — IndexedDB, encryption keys, encrypted profile, epsilon budget, and offline queue.
 - `frontend/src/worker/` — private calculations isolated from the UI thread.
 - `frontend/src/components/` & `frontend/src/pages/` — navigation shell, icons, and application screens.
-- `backend/app.py` & `backend/ldp.py` — synthetic cohort engine, validated API, and LDP marginal estimator.
+- `backend/` — FastAPI entrypoint (`app.py`), schemas (`schemas.py`), synthetic cohort engine (`cohort.py`), middleware (`middleware.py`), API routes (`routes.py`), LDP marginal estimator (`ldp.py`), and tests (`backend/tests/`).
 - `frontend/e2e/` — production-browser privacy checks.
 - `LICENSE` — MIT License.
 
