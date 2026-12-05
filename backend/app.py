@@ -4,6 +4,7 @@ import bisect
 import logging
 import os
 import random
+import threading
 import time
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -128,16 +130,20 @@ class SyntheticCohort:
         self.sorted_savings = sorted(row.savings_rate for row in self.records)
         self.sorted_rates = sorted(row.annual_rate for row in self.records)
 
-    def cohort(self, vector: CohortVector) -> tuple[list[SyntheticRecord], str]:
+    def cohort(self, vector: CohortVector, k_min: int = 50) -> tuple[list[SyntheticRecord], str]:
+        if k_min < 1:
+            raise ValueError("k_min must be positive.")
         values = tuple(vector.model_dump().values())
         levels = ((5, "full_5d"), (4, "generalized_purpose"),
                   (3, "generalized_city_purpose"), (2, "generalized_income_city_purpose"))
         for size, name in levels:
             key = values[1:3] if size == 2 else values[:size]
             rows = self.lookup[size].get(key, [])
-            if len(rows) >= 50:
+            if len(rows) >= k_min:
                 return rows, name
-        return self.records, "population_fallback"
+        if len(self.records) >= k_min:
+            return self.records, "population_fallback"
+        raise RuntimeError(f"No cohort can satisfy the requested k_min={k_min}.")
 
     def benchmark(self, vector: CohortVector) -> dict[str, object]:
         cohort, level = self.cohort(vector)
@@ -172,7 +178,7 @@ class SyntheticCohort:
         lender_order = ("PSU Banks", "Private Banks", "NBFCs", "Digital Lenders")
         tiers = [name for name in lender_order if counts[name] >= len(cohort) * 0.5]
         if not tiers:
-            tiers = ["NBFCs", "Digital Lenders"]
+            tiers = [name for name in lender_order if counts[name] > 0]
         amounts = sorted(row.amount_lakhs for row in cohort)
         low = amounts[min(len(amounts) - 1, int(0.25 * (len(amounts) - 1)))]
         high = amounts[min(len(amounts) - 1, int(0.75 * (len(amounts) - 1)))]
@@ -224,8 +230,19 @@ class SyntheticCohort:
 
 engine = SyntheticCohort()
 request_counts: dict[str, list[float]] = defaultdict(list)
+processed_request_ids: dict[str, float] = {}
+request_ids_lock = threading.Lock()
 logger = logging.getLogger("ydu_shield")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+
+def configured_origins() -> list[str]:
+    configured = os.getenv("ALLOWED_ORIGINS")
+    if configured is not None:
+        return [origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()]
+    if os.getenv("ENV", "development").lower() == "production":
+        return []
+    return ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173"]
 
 
 @asynccontextmanager
@@ -235,19 +252,32 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="YDU-Shield API", description="Zero-trust synthetic cohort computations.", version="2.0.0", docs_url=None, redoc_url=None, lifespan=lifespan)
+is_production = os.getenv("ENV", "development").lower() == "production"
+app = FastAPI(
+    title="YDU-Shield API",
+    description="Zero-trust synthetic cohort computations.",
+    version="2.0.0",
+    docs_url=None if is_production else "/docs",
+    redoc_url=None if is_production else "/redoc",
+    lifespan=lifespan,
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "https://ydu-shield.vercel.app",
-    ],
+    allow_origins=configured_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def redact_validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+    del request
+    details = [
+        {"loc": list(item.get("loc", ())), "type": item.get("type", "value_error"), "msg": "Invalid request."}
+        for item in error.errors()
+    ]
+    return JSONResponse({"detail": details}, status_code=422)
 
 
 @app.middleware("http")
@@ -275,7 +305,7 @@ async def privacy_and_rate_limit(request: Request, call_next):
 
 @app.get("/api/v1/health")
 def health() -> dict[str, object]:
-    return {"status": "ready", "scope": "loopback", "version": "2.0.0", "synthetic_profiles": engine.count}
+    return {"status": "ready", "scope": "synthetic-cohort", "version": "2.0.0", "synthetic_profiles": engine.count}
 
 
 def response(operation: str, request_id: UUID | None, result: dict[str, object]) -> dict[str, object]:
@@ -288,6 +318,15 @@ def response(operation: str, request_id: UUID | None, result: dict[str, object])
 def route_request(req: InsightRequest, expected_operation: str) -> tuple[SyntheticCohort, CohortVector]:
     if req.operation_id != expected_operation:
         raise HTTPException(status_code=400, detail="operation_id mismatch for this endpoint.")
+    now = time.monotonic()
+    request_id = str(req.request_id)
+    with request_ids_lock:
+        expired = [key for key, timestamp in processed_request_ids.items() if now - timestamp >= 3600]
+        for key in expired:
+            del processed_request_ids[key]
+        if request_id in processed_request_ids:
+            raise HTTPException(status_code=409, detail="Duplicate request_id.")
+        processed_request_ids[request_id] = now
     return engine, req.derived_inputs
 
 

@@ -24,6 +24,8 @@ export type OperationResult = {
   policy: PolicyResult
   cohortVector?: CohortVector
   transformLog?: ReturnType<typeof getTransformLog>
+  wirePayload?: string
+  wireBytes?: number
   serverResult?: unknown
   durationMs: number
   timestamp: string
@@ -34,7 +36,7 @@ export type PagesProps = {
   profile: FinanceProfile
   setProfile: (profile: FinanceProfile) => void
   loadSample: () => void
-  clearProfile: () => void
+  clearProfile: () => Promise<boolean>
   online: boolean
   strictLocalOnly: boolean
   toggleStrictLocalOnly: () => void
@@ -187,7 +189,7 @@ function DataVault({ profile, setProfile, loadSample, clearProfile }: Pick<Pages
   const classified = probe ? classifyField(probe, value) : null
   return (
     <div className="page-stack">
-      <div className="page-intro-row"><div><h2>Your data lives here — in your browser.</h2><p>Sensitivity tiers are enforced automatically; exact inputs never go into the cohort request.</p></div><div className="button-row"><Button quiet onClick={() => { loadSample(); showNotice('Sample financial profile loaded locally.') }}>⚗ &nbsp;Load Sample</Button><Button quiet className="danger-button" onClick={() => { clearProfile(); showNotice('Vault profile cleared from this browser.') }}>⌫ &nbsp;Clear All</Button>{filledFields(profile) > 0 && <Button onClick={() => go('insights')}>Run Insights →</Button>}</div></div>
+      <div className="page-intro-row"><div><h2>Your data lives here — in your browser.</h2><p>Sensitivity tiers are enforced automatically; exact inputs never go into the cohort request.</p></div><div className="button-row"><Button quiet onClick={() => { loadSample(); showNotice('Sample financial profile loaded locally.') }}>⚗ &nbsp;Load Sample</Button><Button quiet className="danger-button" onClick={() => { void clearProfile().then((cleared) => { if (cleared) showNotice('Vault profile cleared from this browser.') }) }}>⌫ &nbsp;Clear All</Button>{filledFields(profile) > 0 && <Button onClick={() => go('insights')}>Run Insights →</Button>}</div></div>
       {notice && <div className="notice success-notice">✓ &nbsp;{notice}</div>}
       <Card className="completion-card"><div>Profile completeness: <b>{filledFields(profile)}</b> / 11 fields populated</div><div className="progress"><i style={{ width: `${filledFields(profile) / 11 * 100}%` }} /></div></Card>
       {groups.map((group) => <Card className={`vault-group vault-${group.type}`} key={group.title}><div><h3>{group.title}</h3><p>{group.note}</p></div><div className="vault-fields">{group.fields.map((field) => {
@@ -221,7 +223,7 @@ function Insights(props: PagesProps) {
       <div className="page-intro-row"><div><h2>Run operations, inspect results, manage the offline queue.</h2><p>Policy engine selects local Web Worker, minimized cohort API, or zero-input public reference.</p></div>{lastResult && <Button quiet onClick={() => go('inspector')}>⌕ &nbsp;Inspect Last Trace</Button>}</div>
       {error && <div className="notice error-notice">{error}</div>}
       {queue.length > 0 && <Card className="queue-card"><div className="card-title-row"><div><h3>⏱ &nbsp;{queue.length} operation{queue.length === 1 ? '' : 's'} queued while offline</h3><p>{online ? 'Back online — queued work can now be re-validated.' : 'Stored in IndexedDB; exact values are never stored in the queue.'}</p></div><div className="button-row">{online && <Button onClick={drainQueue} disabled={drainingQueue}>{drainingQueue ? 'Draining…' : '↻ Run Now'}</Button>}<Button quiet onClick={clearQueue}>Clear</Button></div></div><div className="queue-list">{queue.map((item) => <div key={item.id}><span>{item.label}</span><small>{new Date(item.queuedAt).toLocaleTimeString()} · {item.retries} retries</small></div>)}</div></Card>}
-      {lastResult && <Card className="result-banner"><div className="result-banner-top"><div><small>{lastResult.label.toUpperCase()}</small><strong>{lastResult.formatted || lastResult.note}</strong><p>{lastResult.formatted ? lastResult.note : ''}</p></div><Tag tone={MODE_UI[lastResult.policy.decision].cls.replace('badge-', '')}>{MODE_UI[lastResult.policy.decision].icon} {MODE_UI[lastResult.policy.decision].label}</Tag></div>{Object.keys(lastResult.details).length > 0 && <div className="detail-grid">{Object.entries(lastResult.details).map(([key, val]) => <div key={key}><small>{key}</small><b>{val}</b></div>)}</div>}<div className="result-footer">🛡 {lastResult.policy.reason}<span>{lastResult.durationMs.toFixed(1)}ms</span></div></Card>}
+      {lastResult && <Card className="result-banner"><div className="result-banner-top"><div><small>{lastResult.label.toUpperCase()}</small><strong>{lastResult.formatted || lastResult.note}</strong><p>{lastResult.formatted ? lastResult.note : ''}</p></div><div className="button-row">{lastResult.wireBytes !== undefined && <Tag tone="cyan">{lastResult.wireBytes} B JSON · 0 B raw PII</Tag>}<Tag tone={MODE_UI[lastResult.policy.decision].cls.replace('badge-', '')}>{MODE_UI[lastResult.policy.decision].icon} {MODE_UI[lastResult.policy.decision].label}</Tag></div></div>{Object.keys(lastResult.details).length > 0 && <div className="detail-grid">{Object.entries(lastResult.details).map(([key, val]) => <div key={key}><small>{key}</small><b>{val}</b></div>)}</div>}<div className="result-footer">🛡 {lastResult.policy.reason}<span>{lastResult.durationMs.toFixed(1)}ms</span></div></Card>}
       {!online && <div className="notice warning-notice">Offline mode — LOCAL_ONLY operations continue in the worker. TRANSFORM_AND_SEND operations are queued for policy re-check on reconnect.</div>}
       <div className="operation-grid">{OPERATIONS.map((operation) => <OperationCard key={operation.id} operation={operation} policy={predictions.get(operation.id)!} loading={loadingId === operation.id} disabled={loadingId !== null} onRun={runOperation} />)}</div>
       <div className="grid-two">
@@ -241,7 +243,7 @@ function Inspector({ lastResult }: Pick<PagesProps, 'lastResult'>) {
   const [tick, setTick] = useState(0)
   const leakage = getLeakageSnapshot()
   const vector = lastResult?.cohortVector
-  const payload = vector ? JSON.stringify({ operation_id: lastResult.opId, schema_version: '1.0', request_id: lastResult.id, derived_inputs: vector }, null, 2) : ''
+  const payload = lastResult?.wirePayload ?? ''
   const copy = async () => { if (!payload) return; await navigator.clipboard.writeText(payload); setCopied(true); window.setTimeout(() => setCopied(false), 1800) }
   if (!lastResult) return <div className="page-stack"><Card><Empty title="No operation run yet" text="Run an insight to inspect its policy and payload trace here." action="Go to Insights" onClick={() => go('insights')} /></Card><LeakagePanel snapshot={leakage} onReset={() => { resetLeakageBudget(); setTick(tick + 1) }} /></div>
   const { policy } = lastResult
@@ -269,7 +271,7 @@ function AuditLog({ entries, chainOk, clearLedger, exportLedger }: Pick<PagesPro
   return <div className="page-stack">
     <div className="page-intro-row"><div><h2>Tamper-evident hash-chained record of every policy decision.</h2><p>Audit entries retain decision metadata and payload hashes, never raw values.</p></div><div className="button-row"><Button quiet onClick={exportLedger} disabled={!entries.length}>↓ Export JSON</Button><Button quiet className="danger-button" onClick={clearLedger} disabled={!entries.length}>⌫ Clear</Button></div></div>
     <div className="metric-grid metric-grid-four"><Metric label="Total Events" value={String(entries.length)} hint="Value-free entries" tone="cyan" /><Metric label="Local Only" value={String(local)} hint="No network requests" tone="green" /><Metric label="Minimized Remote" value={String(remote)} hint="Cohort vectors" tone="amber" /><Metric label="Blocked" value={String(blocked)} hint="Denied by policy" tone="red" /></div>
-    <div className={`notice ${chainOk === false ? 'error-notice' : 'success-notice'}`}>{chainOk === false ? '⚠ Hash chain or HMAC signature mismatch — ledger may have been modified.' : '✓ SHA-256 hash chain intact; HMAC-SHA-256 signatures verified.'}</div>
+    <div className={`notice ${chainOk === true ? 'success-notice' : 'error-notice'}`}>{chainOk === true ? '✓ SHA-256 chain, HMAC signatures, and Merkle roots verified.' : chainOk === false ? '⚠ Ledger verification failed; entries may have been modified.' : '⚠ Ledger verification is unavailable.'}</div>
     <Card className="table-card"><SectionTitle title="Audit Ledger" note="Append-only IndexedDB record · verified from genesis hash." />
       {entries.length === 0 ? <Empty title="No operations recorded yet" text="Run an insight to append a hash-chained entry here." action="Go to Insights" onClick={() => go('insights')} /> :
         <div className="table-scroll"><table><thead><tr>{['Time', 'Operation', 'Decision', 'Transmitted', 'Blocked', 'Payload Hash', 'Status'].map((head) => <th key={head}>{head}</th>)}</tr></thead><tbody>{[...entries].reverse().map((entry) => <tr key={entry.id}><td>{new Date(entry.timestamp).toLocaleTimeString()}</td><td>{entry.operationId.replace(/_/g, ' ')}</td><td><Tag tone={entry.decision === 'BLOCKED' ? 'red' : entry.decision === 'TRANSFORM_AND_SEND' ? 'amber' : 'green'}>{entry.decision}</Tag></td><td>{entry.fieldsTransmitted.join(', ') || '—'}</td><td className="text-red">{entry.blockedFields.join(', ') || '—'}</td><td>{entry.payloadHash.slice(0, 12)}…</td><td>{entry.resultStatus}</td></tr>)}</tbody></table></div>}
@@ -335,13 +337,13 @@ function Settings(props: PagesProps) {
   const fields = filledFields(profile)
   return <div className="page-stack">
     <div className="page-intro-row"><div><h2>Inspect local storage state, manage retention, and review security disclosures.</h2><p>Settings are stored locally; the API receives no financial profile values.</p></div><Button quiet onClick={refreshDiagnostics}>↻ Refresh Diagnostics</Button></div>
-    <div className="metric-grid"><Metric label="Vault Fields" value={String(fields)} hint="Encrypted IndexedDB" tone="cyan" /><Metric label="Audit Entries" value={String(entries.length)} hint={chainOk === false ? 'Chain broken' : 'SHA-256 chain valid'} tone={chainOk === false ? 'red' : 'green'} /><Metric label="Offline Queue" value={String(queue.length)} hint="Pending operations" tone="amber" /><Metric label="Runtime & PWA" value={swActive ? 'SW Active' : 'SW Inactive'} hint={online ? apiReady ? 'Online · API ready' : 'Online · API unavailable' : 'Offline · Local active'} tone="cyan" /></div>
+    <div className="metric-grid"><Metric label="Vault Fields" value={String(fields)} hint="Encrypted IndexedDB" tone="cyan" /><Metric label="Audit Entries" value={String(entries.length)} hint={chainOk === true ? 'Chain, HMAC & Merkle valid' : chainOk === false ? 'Integrity check failed' : 'Verification unavailable'} tone={chainOk === true ? 'green' : 'red'} /><Metric label="Offline Queue" value={String(queue.length)} hint="Pending operations" tone="amber" /><Metric label="Runtime & PWA" value={swActive ? 'SW Active' : 'SW Inactive'} hint={online ? apiReady ? 'Online · API ready' : 'Online · API unavailable' : 'Offline · Local active'} tone="cyan" /></div>
     <Card><SectionTitle title="Privacy & Storage Controls" />
       <Setting title="Local Data Retention" note="Profile values are encrypted with AES-GCM-256 and persisted only in this browser’s IndexedDB." badge="BROWSER LOCAL ONLY" />
       <Setting title="Strict Local-Only Consent Mode" note="Immediately disables all remote operations, including cohort lookups and queued replays." action={<div className="consent-switch"><button type="button" role="switch" aria-label="Strict Local-Only Consent Mode" aria-checked={strictLocalOnly} className={`switch ${strictLocalOnly ? 'switch-on' : ''}`} onClick={toggleStrictLocalOnly}><i /></button><span>{strictLocalOnly ? 'Enabled (Local Only)' : 'Disabled (Allow Minimized)'}</span></div>} />
-      <Setting title="Clear Vault Profile Only" note="Removes local financial inputs and the encryption key while preserving your audit ledger." action={<Button quiet onClick={clearProfile}>⌫ Clear Profile</Button>} />
+      <Setting title="Clear Vault Profile Only" note="Removes local financial inputs and the encryption key while preserving your audit ledger." action={<Button quiet onClick={() => { void clearProfile() }}>⌫ Clear Profile</Button>} />
       <Setting title="Offline Queue & Audit Export" note="Download your hash-chained egress ledger or discard queued work." action={<div className="button-row"><Button quiet onClick={exportLedger}>↓ Export Audit JSON</Button><Button quiet onClick={clearQueue}>Clear Queue ({queue.length})</Button></div>} />
-      <Setting title="Wipe All Local Data" note="Deletes the profile, audit entries, and all queued operations from this browser." action={<Button quiet className="danger-button" onClick={clearAll}>⌫ Clear All Data</Button>} last />
+      <Setting title="Wipe All Local Data" note="Deletes the profile, audit entries, and all queued operations from this browser." action={<Button quiet className="danger-button" onClick={() => { void clearAll() }}>⌫ Clear All Data</Button>} last />
     </Card>
     <Card><SectionTitle title="Active Browser Protections" /><div className="grid-two protection-grid"><div><b>Egress Gate + Service Worker Firewall</b><p>Strict five-field allowlist; POST firewall blocks prohibited fields.</p></div><div><b>Policy Decision Point</b><p>Fail-closed routing, consent checks, and QIF min-entropy threshold.</p></div><div><b>Encrypted Vault & HMAC Ledger</b><p>WebCrypto AES-GCM-256 profile vault; non-extractable HMAC signatures.</p></div><div><b>External Font Requests</b><p>Disabled; no third-party font CDN requests.</p></div></div></Card>
     <Card className="honesty-card"><h3>ⓘ What We Claim (and Don’t)</h3><p>✓ Raw sensitive fields are never transmitted by this application. Every outbound request is classified, policy-checked, and recorded. You can inspect the exact payload.</p><p>≠ We do not claim “anonymous data”, “mathematically secure”, or “100% zero-trust”. A compromised browser or extension can still access local data.</p></Card>

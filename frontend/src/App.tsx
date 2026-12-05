@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Frame } from './components/Frame'
 import { type OperationResult } from './pages/Pages'
 import { EMPTY_PROFILE, SAMPLE_PROFILE, type FinanceProfile, type Screen } from './core/model'
-import { buildCohortVector } from './core/minimizer'
+import { buildCohortVector, getTransformLog } from './core/minimizer'
 import { decide } from './core/policy'
 import { findOperation } from './core/operations'
 import { postMinimized, resolveApiUrl, validateEgress, EgressDenied } from './core/egress'
 import { projectRemainingEntropyBits, recordCohortEmission, resetLeakageBudget } from './core/leakageMeter'
-import { appendLedger, clearLedger as wipeLedger, getAllEntries, verifyChain, type LedgerEntry } from './core/ledger'
+import { appendLedger, clearLedger as wipeLedger, createLedgerExport, getAllEntries, verifyChain, type LedgerEntry } from './core/ledger'
+import { clearLedgerHmacKey } from './storage/cryptoKeyStore'
 import { loadProfile, saveProfile, clearProfile as wipeProfile } from './storage/profileStorage'
 import { clearQueue as wipeQueue, dequeueOperation, enqueueOperation, getQueuedOperations, incrementRetry, type QueuedOperation } from './storage/offlineQueue'
 import { calculateInsight, reconstructRate } from './core/finance'
@@ -24,6 +25,18 @@ type ServerEnvelope = {
   error?: string | null
 }
 
+type TrustedScriptUrlValue = { toString: () => string }
+type TrustedTypesApi = {
+  createPolicy: (
+    name: string,
+    rules: { createScriptURL: (value: string) => string },
+  ) => { createScriptURL: (value: string) => TrustedScriptUrlValue }
+}
+type WindowWithTrustedTypes = Window & { trustedTypes?: TrustedTypesApi }
+type ServiceWorkerWithTrustedTypes = ServiceWorkerContainer & {
+  register: (scriptURL: string | TrustedScriptUrlValue, options?: RegistrationOptions) => Promise<ServiceWorkerRegistration>
+}
+
 const visibleScreens: Screen[] = ['home', 'dashboard', 'data-vault', 'insights', 'inspector', 'audit-log', 'adversarial-simulator', 'settings']
 
 function readScreen(): Screen {
@@ -31,12 +44,54 @@ function readScreen(): Screen {
   return visibleScreens.includes(hash as Screen) ? hash as Screen : 'home'
 }
 
+async function withAbortableRequest<T>(
+  controllers: Set<AbortController>,
+  strictLocalOnly: boolean,
+  request: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (strictLocalOnly) throw new DOMException('Remote request cancelled by local-only consent.', 'AbortError')
+  const controller = new AbortController()
+  controllers.add(controller)
+  try {
+    return await request(controller.signal)
+  } finally {
+    controllers.delete(controller)
+  }
+}
+
+function registerServiceWorker(): Promise<ServiceWorkerRegistration> {
+  const trustedTypesApi = (window as WindowWithTrustedTypes).trustedTypes
+  if (!trustedTypesApi) return navigator.serviceWorker.register('/sw.js')
+  const policy = trustedTypesApi.createPolicy('ydu-shield-service-worker', {
+    createScriptURL: (value) => {
+      const url = new URL(value, window.location.href)
+      if (url.origin !== window.location.origin || url.pathname !== '/sw.js') {
+        throw new TypeError('Service worker script URL must be the same-origin /sw.js asset.')
+      }
+      return url.href
+    },
+  })
+  // The DOM library does not yet type the TrustedScriptURL service-worker overload.
+  return (navigator.serviceWorker as ServiceWorkerWithTrustedTypes).register(policy.createScriptURL('/sw.js'))
+}
+
 function localResult(opId: string, label: string, policy: PolicyResult, result: Awaited<ReturnType<typeof runLocalWorker>>, durationMs: number, entry: LedgerEntry): OperationResult {
   const parsed = 'operationId' in result ? result : calculateInsight(opId, {})
   return { id: entry.id, opId, label, value: Number.parseFloat(parsed.value.replace(/[^\d.-]/g, '')) || 0, formatted: parsed.value, note: parsed.caption, details: parsed.details, policy, durationMs, timestamp: policy.timestamp }
 }
 
-function remoteResult(opId: string, label: string, profile: FinanceProfile, policy: PolicyResult, envelope: ServerEnvelope, vector: CohortVector, durationMs: number, entry: LedgerEntry): OperationResult {
+function remoteResult(
+  opId: string,
+  label: string,
+  profile: FinanceProfile,
+  policy: PolicyResult,
+  envelope: ServerEnvelope,
+  vector: CohortVector,
+  wirePayload: string,
+  wireBytes: number,
+  durationMs: number,
+  entry: LedgerEntry,
+): OperationResult {
   const result = envelope.result ?? {}
   const details: Record<string, string> = {}
   let formatted = ''
@@ -81,7 +136,11 @@ function remoteResult(opId: string, label: string, profile: FinanceProfile, poli
     details['Credit Tier Adj'] = `${adjustment >= 0 ? '+' : ''}${adjustment}%`
     details['Percentile Bracket'] = String(result.percentile_band ?? '—')
   }
-  return { id: entry.id, opId, label, value, formatted, note, details, policy, cohortVector: vector, serverResult: envelope, durationMs, timestamp: policy.timestamp }
+  return {
+    id: entry.id, opId, label, value, formatted, note, details, policy,
+    cohortVector: vector, transformLog: getTransformLog(profile, vector),
+    wirePayload, wireBytes, serverResult: envelope, durationMs, timestamp: policy.timestamp,
+  }
 }
 
 export default function App() {
@@ -91,9 +150,12 @@ export default function App() {
   const [strictLocalOnly, setStrictLocalOnly] = useState(() => {
     try { return sessionStorage.getItem('ydu-shield-strict-local') === 'true' } catch { return false }
   })
+  const strictLocalOnlyRef = useRef(strictLocalOnly)
+  const remoteRequests = useRef(new Set<AbortController>())
   const [results, setResults] = useState<OperationResult[]>([])
   const [loadingId, setLoadingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [storageError, setStorageError] = useState<string | null>(null)
   const [queue, setQueue] = useState<QueuedOperation[]>([])
   const [entries, setEntries] = useState<LedgerEntry[]>([])
   const [chainOk, setChainOk] = useState<boolean | null>(null)
@@ -104,17 +166,21 @@ export default function App() {
   const lastResult = results[0] ?? null
 
   const refreshDiagnostics = useCallback(async () => {
-    const [nextQueue, nextEntries, valid] = await Promise.all([
-      getQueuedOperations().catch(() => []),
-      getAllEntries().catch(() => []),
-      verifyChain().catch(() => null),
-    ])
-    setQueue(nextQueue)
-    setEntries(nextEntries)
-    setChainOk(valid)
-    if ('serviceWorker' in navigator) {
-      const registration = await navigator.serviceWorker.getRegistration().catch(() => undefined)
-      setSwActive(Boolean(registration?.active))
+    try {
+      const [nextQueue, nextEntries, valid] = await Promise.all([
+        getQueuedOperations(),
+        getAllEntries(),
+        verifyChain(),
+      ])
+      setQueue(nextQueue)
+      setEntries(nextEntries)
+      setChainOk(valid)
+      if ('serviceWorker' in navigator) {
+        const registration = await navigator.serviceWorker.getRegistration()
+        setSwActive(Boolean(registration?.active))
+      }
+    } catch (reason) {
+      setStorageError(`Local diagnostics failed: ${reason instanceof Error ? reason.message : String(reason)}`)
     }
   }, [])
 
@@ -134,20 +200,28 @@ export default function App() {
 
   useEffect(() => {
     let active = true
-    void loadProfile().then((stored) => { if (stored && active) setProfileState(stored) })
+    void loadProfile().then((stored) => { if (stored && active) setProfileState(stored) }).catch((reason: unknown) => {
+      if (active) setStorageError(`Profile vault could not be loaded: ${reason instanceof Error ? reason.message : String(reason)}`)
+    })
     void refreshDiagnostics()
-    fetch(resolveApiUrl('/api/v1/health')).then((response) => response.ok ? response.json() : Promise.reject()).then((data: { scope?: string }) => {
-      if (active) setApiReady(data.scope === 'loopback')
+    fetch(resolveApiUrl('/api/v1/health')).then((response) => response.ok ? response.json() : Promise.reject()).then((data: { status?: string }) => {
+      if (active) setApiReady(data.status === 'ready')
     }).catch(() => { if (active) setApiReady(false) })
     if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-      void navigator.serviceWorker.register('/sw.js').then((registration) => setSwActive(Boolean(registration.active || registration.installing)))
+      void registerServiceWorker()
+        .then((registration) => setSwActive(Boolean(registration.active || registration.installing)))
+        .catch((reason: unknown) => {
+          if (active) setStorageError(`Service worker registration failed: ${reason instanceof Error ? reason.message : String(reason)}`)
+        })
     }
     return () => { active = false }
   }, [refreshDiagnostics])
 
   const setProfile = useCallback((next: FinanceProfile) => {
     setProfileState(next)
-    void saveProfile(next)
+    void saveProfile(next).then(() => setStorageError(null)).catch((reason: unknown) => {
+      setStorageError(`Profile vault save failed: ${reason instanceof Error ? reason.message : String(reason)}`)
+    })
   }, [])
 
   const refreshQueueAndLedger = useCallback(async () => {
@@ -159,7 +233,7 @@ export default function App() {
     if (!operation) return null
     const vector = buildCohortVector(profile)
     const projected = operation.mode === 'cohort' ? projectRemainingEntropyBits(vector) : Number.POSITIVE_INFINITY
-    const policy = decide(operation, profile, online, strictLocalOnly, projected)
+    const policy = decide(operation, profile, online, strictLocalOnlyRef.current, projected)
     const started = performance.now()
     try {
       if (policy.decision === 'LOCAL_ONLY') {
@@ -188,17 +262,27 @@ export default function App() {
         if (!endpoint) throw new Error('No cohort endpoint is configured.')
         const payload = { operation_id: opId, schema_version: '1.0' as const, request_id: queuedItem?.id ?? crypto.randomUUID(), derived_inputs: vector }
         validateEgress(payload)
-        const envelope = await postMinimized<ServerEnvelope>(endpoint, payload, policy)
+        const wirePayload = JSON.stringify(payload)
+        const wireBytes = new TextEncoder().encode(wirePayload).length
+        const envelope = await withAbortableRequest(
+          remoteRequests.current,
+          strictLocalOnlyRef.current,
+          (signal) => postMinimized<ServerEnvelope>(endpoint, payload, policy, signal),
+        )
         if (envelope.status !== 'success') throw new Error(envelope.error ?? 'Cohort API returned an unsuccessful response.')
         recordCohortEmission(vector)
         const entry = await appendLedger(opId, policy, payload, 'completed')
-        return remoteResult(opId, operation.label, profile, policy, envelope, vector, performance.now() - started, entry)
+        return remoteResult(opId, operation.label, profile, policy, envelope, vector, wirePayload, wireBytes, performance.now() - started, entry)
       }
 
       if (policy.decision === 'REMOTE_SAFE') {
         const endpoint = operation.endpoint
         if (!endpoint) throw new Error('No public reference endpoint is configured.')
-        const response = await fetch(resolveApiUrl(endpoint), { method: 'GET', credentials: 'omit', cache: 'no-store' })
+        const response = await withAbortableRequest(
+          remoteRequests.current,
+          strictLocalOnlyRef.current,
+          (signal) => fetch(resolveApiUrl(endpoint), { method: 'GET', credentials: 'omit', cache: 'no-store', signal }),
+        )
         if (!response.ok) throw new Error(`Public reference returned ${response.status}.`)
         const envelope = await response.json() as ServerEnvelope
         const data = envelope.result ?? {}
@@ -220,13 +304,18 @@ export default function App() {
       return { id: entry.id, opId, label: operation.label, value: 0, formatted: '', note: policy.reason, details: {}, policy, durationMs: performance.now() - started, timestamp: policy.timestamp }
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason)
-      setError(message)
-      const failedPolicy = reason instanceof EgressDenied ? { ...policy, decision: 'BLOCKED' as const, reason: message, blockedFields: reason.fields } : policy
+      const cancelledByConsent = reason instanceof Error && reason.name === 'AbortError' && strictLocalOnlyRef.current
+      if (!cancelledByConsent) setError(message)
+      const failedPolicy = reason instanceof EgressDenied
+        ? { ...policy, decision: 'BLOCKED' as const, reason: message, blockedFields: reason.fields }
+        : cancelledByConsent
+          ? { ...policy, decision: 'BLOCKED' as const, reason: 'Remote request cancelled by Strict Local-Only consent.', fieldsToTransmit: [], blockedFields: policy.fieldsToTransmit }
+          : policy
       const entry = await appendLedger(opId, failedPolicy, {}, reason instanceof EgressDenied ? 'blocked' : 'failed').catch(() => null)
       if (entry) return { id: entry.id, opId, label: operation.label, value: 0, formatted: '', note: message, details: {}, policy: failedPolicy, durationMs: performance.now() - started, timestamp: policy.timestamp }
       return null
     }
-  }, [profile, online, strictLocalOnly])
+  }, [profile, online])
 
   const runOperation = useCallback((opId: string) => {
     if (loadingId) return
@@ -241,34 +330,40 @@ export default function App() {
   }, [execute, loadingId, refreshQueueAndLedger])
 
   const drainQueue = useCallback(async () => {
-    if (!online || draining.current || strictLocalOnly) return
+    if (!online || draining.current || strictLocalOnlyRef.current) return
     draining.current = true
     setDrainingQueue(true)
-    const pending = await getQueuedOperations().catch(() => [])
-    for (const item of pending) {
-      const op = findOperation(item.opId)
-      if (!op) { await incrementRetry(item.id); continue }
-      try {
-        validateEgress(item.payload)
-        const result = await execute(item.opId, item)
-        if (result?.policy.decision === 'TRANSFORM_AND_SEND' && result.serverResult) {
-          setResults((current) => [result, ...current].slice(0, 50))
-          await dequeueOperation(item.id)
-        } else if (result?.policy.decision === 'BLOCKED') {
-          await incrementRetry(item.id)
-        } else if (result) {
-          await dequeueOperation(item.id)
-        } else {
+    try {
+      const pending = await getQueuedOperations()
+      for (const item of pending) {
+        if (strictLocalOnlyRef.current) break
+        const op = findOperation(item.opId)
+        if (!op) { await incrementRetry(item.id); continue }
+        try {
+          validateEgress(item.payload)
+          const result = await execute(item.opId, item)
+          if (result?.policy.decision === 'TRANSFORM_AND_SEND' && result.serverResult) {
+            setResults((current) => [result, ...current].slice(0, 50))
+            await dequeueOperation(item.id)
+          } else if (result?.policy.decision === 'BLOCKED') {
+            if (strictLocalOnlyRef.current) break
+            await incrementRetry(item.id)
+          } else if (result) {
+            await dequeueOperation(item.id)
+          } else {
+            await incrementRetry(item.id)
+          }
+        } catch {
+          if (strictLocalOnlyRef.current) break
           await incrementRetry(item.id)
         }
-      } catch {
-        await incrementRetry(item.id)
       }
+    } finally {
+      draining.current = false
+      setDrainingQueue(false)
+      await refreshQueueAndLedger()
     }
-    draining.current = false
-    setDrainingQueue(false)
-    await refreshQueueAndLedger()
-  }, [online, strictLocalOnly, execute, refreshQueueAndLedger])
+  }, [online, execute, refreshQueueAndLedger])
 
   useEffect(() => {
     if (online && queue.length > 0 && !strictLocalOnly) void drainQueue()
@@ -288,35 +383,75 @@ export default function App() {
     }
   }, [drainQueue])
 
-  const exportLedger = useCallback(() => {
-    const blob = new Blob([JSON.stringify(entries, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `ydu-shield-audit-${Date.now()}.json`
-    anchor.click()
-    URL.revokeObjectURL(url)
-  }, [entries])
+  const exportLedger = useCallback(async () => {
+    try {
+      const [ledger, integrityVerified] = await Promise.all([createLedgerExport(), verifyChain()])
+      const blob = new Blob([JSON.stringify({ ...ledger, integrityVerified }, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `ydu-shield-audit-${Date.now()}.json`
+      anchor.click()
+      URL.revokeObjectURL(url)
+      setStorageError(null)
+    } catch (reason) {
+      setStorageError(`Audit export failed: ${reason instanceof Error ? reason.message : String(reason)}`)
+    }
+  }, [])
 
-  const clearProfile = useCallback(() => {
-    setProfileState(EMPTY_PROFILE)
-    void wipeProfile()
+  const clearProfile = useCallback(async () => {
+    try {
+      await wipeProfile()
+      setProfileState(EMPTY_PROFILE)
+      setStorageError(null)
+      return true
+    } catch (reason) {
+      setStorageError(`Profile vault clear failed: ${reason instanceof Error ? reason.message : String(reason)}`)
+      return false
+    }
   }, [])
 
   const clearAll = useCallback(async () => {
-    setProfileState(EMPTY_PROFILE)
-    setResults([])
-    await Promise.all([wipeProfile(), wipeLedger(), wipeQueue()])
-    resetLeakageBudget()
-    await refreshDiagnostics()
+    try {
+      await Promise.all([wipeProfile(), wipeLedger(), clearLedgerHmacKey(), wipeQueue()])
+      setProfileState(EMPTY_PROFILE)
+      setResults([])
+      setStorageError(null)
+      resetLeakageBudget()
+      await refreshDiagnostics()
+      return true
+    } catch (reason) {
+      setStorageError(`Local data wipe was incomplete: ${reason instanceof Error ? reason.message : String(reason)}`)
+      return false
+    }
+  }, [refreshDiagnostics])
+
+  const clearQueue = useCallback(async () => {
+    try {
+      await wipeQueue()
+      setStorageError(null)
+      await refreshDiagnostics()
+    } catch (reason) {
+      setStorageError(`Offline queue clear failed: ${reason instanceof Error ? reason.message : String(reason)}`)
+    }
+  }, [refreshDiagnostics])
+
+  const clearLedger = useCallback(async () => {
+    try {
+      await wipeLedger()
+      setStorageError(null)
+      await refreshDiagnostics()
+    } catch (reason) {
+      setStorageError(`Audit ledger clear failed: ${reason instanceof Error ? reason.message : String(reason)}`)
+    }
   }, [refreshDiagnostics])
 
   const toggleStrictLocalOnly = useCallback(() => {
-    setStrictLocalOnly((enabled) => {
-      const next = !enabled
-      try { sessionStorage.setItem('ydu-shield-strict-local', String(next)) } catch { /* Browser storage is optional. */ }
-      return next
-    })
+    const next = !strictLocalOnlyRef.current
+    strictLocalOnlyRef.current = next
+    if (next) remoteRequests.current.forEach((controller) => controller.abort())
+    setStrictLocalOnly(next)
+    try { sessionStorage.setItem('ydu-shield-strict-local', String(next)) } catch { /* Browser storage is optional. */ }
   }, [])
 
   const setProbe = useCallback((field: string, value: string, blocked: boolean, reason: string) => {
@@ -339,11 +474,14 @@ export default function App() {
     clearProfile, online, strictLocalOnly, toggleStrictLocalOnly,
     results, lastResult, loadingId, error, runOperation,
     queue, drainQueue: () => { void drainQueue() }, drainingQueue,
-    clearQueue: () => { void wipeQueue().then(refreshDiagnostics) },
+    clearQueue: () => { void clearQueue() },
     entries, chainOk, refreshDiagnostics: () => { void refreshDiagnostics() },
-    clearLedger: () => { void wipeLedger().then(refreshDiagnostics) },
+    clearLedger: () => { void clearLedger() },
     clearAll: () => { void clearAll() }, exportLedger, apiReady, swActive, setProbe,
   }
 
-  return <Frame screen={screen} profile={profile} online={online} eventCount={entries.length}><PageSet {...pageProps} /></Frame>
+  return <Frame screen={screen} profile={profile} online={online} eventCount={entries.length}>
+    {storageError && <div className="notice error-notice" role="alert">Storage error: {storageError}</div>}
+    <PageSet {...pageProps} />
+  </Frame>
 }

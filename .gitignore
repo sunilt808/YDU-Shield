@@ -3,6 +3,9 @@ node_modules/
 dist/
 build/
 coverage/
+playwright-report/
+test-results/
+docs/
 
 # Python environments and generated files
 .venv/

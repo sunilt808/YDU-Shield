@@ -9,8 +9,16 @@ async function loadOrCreate(id: string, algorithm: AlgorithmIdentifier | RsaHash
   if (pending) return pending
   const task = (async () => {
     const existing = await getRecord<CryptoKey>(KEY_DB, KEY_STORE, id)
-    if (existing) return existing
-    const key = await crypto.subtle.generateKey(algorithm, false, usages) as CryptoKey
+    if (existing) {
+      const algorithmName = typeof algorithm === 'string' ? algorithm : algorithm.name
+      if (existing.algorithm.name !== algorithmName || existing.extractable || usages.some((usage) => !existing.usages.includes(usage))) {
+        throw new Error(`Stored cryptographic key '${id}' does not meet the non-extractable key policy.`)
+      }
+      return existing
+    }
+    const generated = await crypto.subtle.generateKey(algorithm, false, usages)
+    if (!(generated instanceof CryptoKey)) throw new Error(`Key generation for '${id}' did not produce a symmetric key.`)
+    const key = generated
     await putRecord(KEY_DB, KEY_STORE, key, id)
     return key
   })()
@@ -31,9 +39,9 @@ export function getLedgerHmacKey(): Promise<CryptoKey> {
 }
 
 export async function clearVaultAesKey(): Promise<void> {
-  await deleteRecord(KEY_DB, KEY_STORE, 'vault-aes-256').catch(() => undefined)
+  await deleteRecord(KEY_DB, KEY_STORE, 'vault-aes-256')
 }
 
 export async function clearLedgerHmacKey(): Promise<void> {
-  await deleteRecord(KEY_DB, KEY_STORE, 'ledger-hmac-sha-256').catch(() => undefined)
+  await deleteRecord(KEY_DB, KEY_STORE, 'ledger-hmac-sha-256')
 }

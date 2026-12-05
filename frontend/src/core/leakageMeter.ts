@@ -1,65 +1,122 @@
 import type { CohortVector } from './minimizer'
 
-export const INITIAL_ENTROPY_BITS = 22.52
+type Interval = { start: number; end: number }
+type ProfileConstraints = {
+  income: Interval
+  dti: Interval
+  utilization: Interval
+  city: Interval
+  purpose: Interval
+}
+
+const PROFILE_DOMAIN: ProfileConstraints = {
+  income: { start: 0, end: 100 },
+  dti: { start: 0, end: 200 },
+  utilization: { start: 0, end: 300 },
+  city: { start: 0, end: 3 },
+  purpose: { start: 0, end: 5 },
+}
+
+const INCOME_INTERVALS: Record<CohortVector['income_band'], Interval> = {
+  '0-5L': { start: 0, end: 5 },
+  '5-10L': { start: 5, end: 10 },
+  '10-20L': { start: 10, end: 20 },
+  '20L+': { start: 20, end: 100 },
+}
+const DTI_INTERVALS: Record<CohortVector['dti_bucket'], Interval> = {
+  low: { start: 0, end: 30 },
+  medium: { start: 30, end: 50 },
+  high: { start: 50, end: 200 },
+}
+const UTILIZATION_INTERVALS: Record<CohortVector['credit_tier'], Interval> = {
+  prime: { start: 0, end: 30 },
+  'near-prime': { start: 30, end: 60 },
+  subprime: { start: 60, end: 300 },
+}
+const CITY_INDEX: Record<CohortVector['city_tier'], number> = { metro: 0, tier1: 1, tier2: 2 }
+const PURPOSE_INDEX: Record<CohortVector['loan_purpose'], number> = {
+  home: 0, vehicle: 1, education: 2, personal: 3, business: 4,
+}
+
+export const INITIAL_ENTROPY_BITS = Number(Math.log2(
+  (PROFILE_DOMAIN.income.end - PROFILE_DOMAIN.income.start)
+  * (PROFILE_DOMAIN.dti.end - PROFILE_DOMAIN.dti.start)
+  * (PROFILE_DOMAIN.utilization.end - PROFILE_DOMAIN.utilization.start)
+  * (PROFILE_DOMAIN.city.end - PROFILE_DOMAIN.city.start)
+  * (PROFILE_DOMAIN.purpose.end - PROFILE_DOMAIN.purpose.start),
+).toFixed(2))
 export const MINIMUM_ENTROPY_BITS = 6
 
-let emittedVectors: CohortVector[] = []
-let lastVector: CohortVector | null = null
-let transitions = 0
+let constraints: ProfileConstraints = structuredClone(PROFILE_DOMAIN)
+let emittedVectors = new Set<string>()
 
-const keyOf = (vector: CohortVector) =>
-  `${vector.income_band}|${vector.dti_bucket}|${vector.credit_tier}|${vector.city_tier}|${vector.loan_purpose}`
+function keyOf(vector: CohortVector): string {
+  return [vector.income_band, vector.dti_bucket, vector.credit_tier, vector.city_tier, vector.loan_purpose].join('|')
+}
 
-function remainingFor(vectors: CohortVector[], shifts: number): number {
-  if (!vectors.length) return INITIAL_ENTROPY_BITS
-  const latest = vectors[vectors.length - 1]
-  const incomeCells = { '0-5L': 50, '5-10L': 50, '10-20L': 100, '20L+': 400 }[latest.income_band]
-  const debtCells = { low: 30, medium: 20, high: 50 }[latest.dti_bucket]
-  const creditCells = { prime: 30, 'near-prime': 30, subprime: 40 }[latest.credit_tier]
-  return Math.max(0, Math.log2(incomeCells * debtCells * creditCells) - Math.max(0, vectors.length - 1) * 1.75 - shifts * 2.5)
+function intervalsFor(vector: CohortVector): ProfileConstraints {
+  const city = CITY_INDEX[vector.city_tier]
+  const purpose = PURPOSE_INDEX[vector.loan_purpose]
+  return {
+    income: INCOME_INTERVALS[vector.income_band],
+    dti: DTI_INTERVALS[vector.dti_bucket],
+    utilization: UTILIZATION_INTERVALS[vector.credit_tier],
+    city: { start: city, end: city + 1 },
+    purpose: { start: purpose, end: purpose + 1 },
+  }
+}
+
+function intersect(left: ProfileConstraints, right: ProfileConstraints): ProfileConstraints {
+  return Object.fromEntries(
+    (Object.keys(left) as Array<keyof ProfileConstraints>).map((key) => [
+      key,
+      { start: Math.max(left[key].start, right[key].start), end: Math.min(left[key].end, right[key].end) },
+    ]),
+  ) as ProfileConstraints
+}
+
+function supportSize(value: ProfileConstraints): number {
+  return Object.values(value).reduce((size, interval) => size * Math.max(0, interval.end - interval.start), 1)
+}
+
+function entropyBits(value: ProfileConstraints): number {
+  const count = supportSize(value)
+  return count > 0 ? Math.log2(count) : 0
+}
+
+function candidateConstraints(candidate: CohortVector): ProfileConstraints {
+  return intersect(constraints, intervalsFor(candidate))
 }
 
 export function projectRemainingEntropyBits(candidate: CohortVector): number {
-  if (emittedVectors.some((vector) => keyOf(vector) === keyOf(candidate))) {
-    return remainingFor(emittedVectors, transitions)
-  }
-  const extraTransitions = lastVector
-    ? Number(lastVector.income_band !== candidate.income_band)
-      + Number(lastVector.dti_bucket !== candidate.dti_bucket)
-      + Number(lastVector.credit_tier !== candidate.credit_tier)
-    : 0
-  return remainingFor([...emittedVectors, candidate], transitions + extraTransitions)
+  if (emittedVectors.has(keyOf(candidate))) return getLeakageSnapshot().remainingEntropyBits
+  return Number(entropyBits(candidateConstraints(candidate)).toFixed(2))
 }
 
 export function recordCohortEmission(candidate: CohortVector): number {
-  if (!emittedVectors.some((vector) => keyOf(vector) === keyOf(candidate))) {
-    if (lastVector) {
-      transitions += Number(lastVector.income_band !== candidate.income_band)
-        + Number(lastVector.dti_bucket !== candidate.dti_bucket)
-        + Number(lastVector.credit_tier !== candidate.credit_tier)
-    }
-    emittedVectors = [...emittedVectors, candidate]
-    lastVector = candidate
+  const key = keyOf(candidate)
+  if (!emittedVectors.has(key)) {
+    constraints = candidateConstraints(candidate)
+    emittedVectors.add(key)
   }
-  return remainingFor(emittedVectors, transitions)
+  return getLeakageSnapshot().remainingEntropyBits
 }
 
 export function getLeakageSnapshot() {
-  const remaining = remainingFor(emittedVectors, transitions)
+  const remaining = Number(entropyBits(constraints).toFixed(2))
   return {
     initialEntropyBits: INITIAL_ENTROPY_BITS,
-    remainingEntropyBits: Number(remaining.toFixed(2)),
+    remainingEntropyBits: remaining,
     leakedBits: Number((INITIAL_ENTROPY_BITS - remaining).toFixed(2)),
-    uniqueVectorsEmitted: emittedVectors.length,
-    boundaryTransitions: transitions,
+    uniqueVectorsEmitted: emittedVectors.size,
+    boundaryTransitions: Math.max(0, emittedVectors.size - 1),
     budgetThresholdBits: MINIMUM_ENTROPY_BITS,
     budgetExhausted: remaining < MINIMUM_ENTROPY_BITS,
   }
 }
 
 export function resetLeakageBudget() {
-  emittedVectors = []
-  lastVector = null
-  transitions = 0
+  constraints = structuredClone(PROFILE_DOMAIN)
+  emittedVectors = new Set<string>()
   return getLeakageSnapshot()
 }

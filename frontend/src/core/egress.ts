@@ -68,7 +68,12 @@ export function validateEgress(value: unknown): asserts value is MinimizedReques
   }
 }
 
-export async function postMinimized<T>(endpoint: string, payload: unknown, policy: PolicyResult): Promise<T> {
+export async function postMinimized<T>(
+  endpoint: string,
+  payload: unknown,
+  policy: PolicyResult,
+  signal?: AbortSignal,
+): Promise<T> {
   if (!Object.values(operationEndpoints).includes(endpoint)) {
     throw new EgressDenied(['endpoint'], 'Only the allowlisted cohort API paths are permitted.')
   }
@@ -85,6 +90,7 @@ export async function postMinimized<T>(endpoint: string, payload: unknown, polic
     body: JSON.stringify(payload),
     credentials: 'omit',
     cache: 'no-store',
+    signal,
   })
   if (!response.ok) throw new Error(`Cohort API error ${response.status}: ${response.statusText}`)
   return response.json() as Promise<T>

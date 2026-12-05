@@ -6,10 +6,11 @@ const finite = (value: number | undefined) => Number.isFinite(value) ? value ?? 
 
 function computeNewRegimeTax(taxable: number): number {
   if (!Number.isFinite(taxable) || taxable <= 700_000) return 0
-  if (taxable <= 900_000) return 15_000 + (taxable - 600_000) * 0.1
-  if (taxable <= 1_200_000) return 45_000 + (taxable - 900_000) * 0.15
-  if (taxable <= 1_500_000) return 90_000 + (taxable - 1_200_000) * 0.2
-  return 150_000 + (taxable - 1_500_000) * 0.3
+  const slabTax = taxable <= 900_000 ? 15_000 + (taxable - 600_000) * 0.1
+    : taxable <= 1_200_000 ? 45_000 + (taxable - 900_000) * 0.15
+      : taxable <= 1_500_000 ? 90_000 + (taxable - 1_200_000) * 0.2
+        : 150_000 + (taxable - 1_500_000) * 0.3
+  return Math.min(slabTax, taxable - 700_000)
 }
 
 export function calculateInsight(key: string, profile: FinanceProfile): InsightResult {
