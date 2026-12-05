@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import threading
+import time
+
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+
+RATE_LIMIT_WINDOW_SECONDS = 60.0
+RATE_LIMIT_MAX_REQUESTS = 20
+MAX_RATE_LIMIT_CLIENTS = 10_000
+
+request_counts: dict[str, list[float]] = {}
+request_counts_lock = threading.Lock()
+logger = logging.getLogger("ydu_shield")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+
+def configured_origins() -> list[str]:
+    configured = os.getenv("ALLOWED_ORIGINS")
+    if configured is not None:
+        return [origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()]
+    if os.getenv("ENV", "development").lower() == "production":
+        return []
+    return ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173"]
+
+
+async def redact_validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+    del request
+    details = [
+        {"loc": list(item.get("loc", ())), "type": item.get("type", "value_error"), "msg": "Invalid request."}
+        for item in error.errors()
+    ]
+    return JSONResponse({"detail": details}, status_code=422)
+
+
+def allow_rate_limited_request(client: str, now: float) -> bool:
+    app_module = sys.modules.get("app")
+    max_clients = getattr(app_module, "MAX_RATE_LIMIT_CLIENTS", MAX_RATE_LIMIT_CLIENTS) if app_module else MAX_RATE_LIMIT_CLIENTS
+    with request_counts_lock:
+        while request_counts:
+            oldest_client, oldest_stamps = next(iter(request_counts.items()))
+            if not oldest_stamps or now - oldest_stamps[-1] >= RATE_LIMIT_WINDOW_SECONDS:
+                del request_counts[oldest_client]
+            else:
+                break
+
+        recent = [
+            stamp
+            for stamp in request_counts.get(client, ())
+            if now - stamp < RATE_LIMIT_WINDOW_SECONDS
+        ]
+        if len(recent) >= RATE_LIMIT_MAX_REQUESTS:
+            request_counts[client] = recent
+            return False
+
+        recent.append(now)
+        request_counts.pop(client, None)
+        while len(request_counts) >= max_clients:
+            request_counts.pop(next(iter(request_counts)))
+        request_counts[client] = recent
+        return True
+
+
+async def privacy_and_rate_limit(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path != "/api/v1/health" and os.getenv("DISABLE_RATE_LIMIT") != "1":
+        now = time.monotonic()
+        client = request.client.host if request.client else "local"
+        if not allow_rate_limited_request(client, now):
+            return JSONResponse({"detail": "Rate limit exceeded. Try again shortly."}, status_code=429, headers={"Retry-After": "60"})
+    started = time.perf_counter()
+    response = await call_next(request)
+    logger.info(
+        "request method=%s path=%s status=%d latency_ms=%.1f",
+        request.method,
+        path,
+        response.status_code,
+        (time.perf_counter() - started) * 1000,
+    )
+    return response
