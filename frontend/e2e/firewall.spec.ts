@@ -38,31 +38,48 @@ test('service worker denies unlisted methods, routes and query strings', async (
   expect(await send(page, 'GET', '/api/v1/health?exact_income=987654', '')).toBe(403)
 })
 
-test('two tabs cannot spend past the epsilon budget', async ({ page, context }) => {
-  let posts = 0
+test('two tabs replay memoized LDP at 0 cost and cannot double-spend new values', async ({ page, context }) => {
+  const sentVectors: Array<Record<string, string>> = []
   context.on('request', (request) => {
     // Count page requests only; the worker's forwarded copy is also reported on the context.
-    if (!request.serviceWorker() && request.method() === 'POST' && request.url().includes('/api/v1/insights/')) posts += 1
+    if (!request.serviceWorker() && request.method() === 'POST' && request.url().includes('/api/v1/insights/')) {
+      sentVectors.push((request.postDataJSON() as { derived_inputs: Record<string, string> }).derived_inputs)
+    }
   })
   await controlled(page)
   await loadSample(page)
   await enableLdp(page)
   await page.goto('/#insights')
-  for (let release = 1; release <= 3; release += 1) {
+
+  // First release spends 1.00; repeating the same profile replays the identical memoized vector at 0 cost.
+  for (let release = 1; release <= 2; release += 1) {
     await benchmarkButton(page).click()
-    await expect.poll(() => posts).toBe(release)
+    await expect.poll(() => sentVectors.length).toBe(release)
     await expect(benchmarkButton(page)).toBeEnabled()
   }
+  expect(sentVectors[1]).toEqual(sentVectors[0])
+  await page.goto('/#settings')
+  await page.reload()
+  await expect(page.getByText(/1\.00 \/ 4 composed/)).toBeVisible()
+
+  // Update profile so 4 fields become unseen categories (+0.80 ε: 0-5L, medium DTI, tier1, home) and race two tabs.
+  await page.goto('/#data-vault')
+  await page.getByLabel('Monthly Income').fill('30000')
+  await page.getByLabel('City Tier').selectOption('tier1')
+  await page.getByLabel('Loan Purpose').selectOption('home')
+  await page.goto('/#insights')
   const second = await context.newPage()
   await controlled(second)
   await second.goto('/#insights')
   await expect(benchmarkButton(second)).toBeEnabled()
   await Promise.all([benchmarkButton(page).click(), benchmarkButton(second).click()])
   await page.waitForTimeout(1500)
-  expect(posts).toBe(4)
+  // Second tab either fails closed on stale plan (3 posts) or replays the exact committed draw at 0 cost (4 posts).
+  expect([3, 4]).toContain(sentVectors.length)
+  if (sentVectors.length === 4) expect(sentVectors[3]).toEqual(sentVectors[2])
   await page.goto('/#settings')
   await page.reload()
-  await expect(page.getByText(/4\.00 \/ 4 composed/)).toBeVisible()
+  await expect(page.getByText(/1\.80 \/ 4 composed/)).toBeVisible()
 })
 
 test('Strict Local-Only applies to a tab opened afterwards', async ({ page, context }) => {

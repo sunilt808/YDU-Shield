@@ -72,8 +72,8 @@ export const PROFILE_FIELDS: Array<{
 ]
 
 export const SCREEN_META: Record<Screen, { title: string; subtitle: string; eyebrow: string }> = {
-  home: { title: 'Home', subtitle: 'About YDU-Shield & zero-trust architecture', eyebrow: 'YDU-SHIELD / PRIVACY-FIRST FINANCE' },
-  dashboard: { title: 'Dashboard', subtitle: 'Zero-trust privacy posture & overview', eyebrow: 'WORKSPACE / PRIVACY POSTURE' },
+  home: { title: 'Home', subtitle: 'About YDU-Shield & defense-in-depth architecture', eyebrow: 'YDU-SHIELD / PRIVACY-FIRST FINANCE' },
+  dashboard: { title: 'Dashboard', subtitle: 'Privacy posture & overview', eyebrow: 'WORKSPACE / PRIVACY POSTURE' },
   'data-vault': { title: 'Data Vault', subtitle: 'Local-only sensitive financial store', eyebrow: 'LOCAL PROFILE / SENSITIVE DATA' },
   insights: { title: 'Insights', subtitle: 'Policy-routed local & cohort compute', eyebrow: 'POLICY-ROUTED / LOCAL & COHORT' },
   inspector: { title: 'Inspector', subtitle: 'Raw-vs-wire payload verification', eyebrow: 'RAW VS. MINIMIZED / EGRESS REVIEW' },

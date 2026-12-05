@@ -47,7 +47,7 @@ Do not claim: protection against malicious code in the origin, cross-origin or W
 ### LDP
 Verified: k-ary randomized response with `crypto.getRandomValues`; per-field loss is at most ε/5; five fields compose to at most ε. Two tabs cannot exceed the budget of 4.
 Legitimate claim: "Each randomized release is ε-LDP for the five-band vector with ε=1; this browser stops after 4."
-Limits: the server cannot verify randomization; truthful sends (LDP off) are not covered; clearing data resets the budget; repeated releases are not memoized; request metadata and timing are not protected. The research panel uses synthetic random data.
+Limits: the server cannot verify randomization; truthful sends (LDP off) are not covered; clearing data resets the budget; repeated releases are now memoized per (field, true value) so replays cost no extra ε (new values still do); request metadata and timing are not protected. The research panel uses synthetic random data.
 
 ### QIF
 Measured: all 720 vectors pass as a first query (11.55 to 21.78 bits remaining). After one sample query (`10-20L|low|prime|metro|personal`), 1 of the other 719 passes (the `unknown` credit variant).
@@ -63,8 +63,8 @@ Stand-ins were used because packages could not be installed: esbuild instead of 
 Not run: `npm test` as a whole (ledger, egress, leakage, storage tests and the IndexedDB LDP tests), `npm run typecheck`, `npm run build`, `pytest`. Run all four before submitting and update the README test counts. No backend code changed.
 
 ## 5. Next improvements
-1. Memoize the randomized vector per true vector so repeat runs reuse it and spend no new ε (store a keyed hash, not the true vector).
-2. Make the API reject query strings and add FastAPI tests for it.
+1. Done: randomized vectors are memoized per (field, true value) under an HMAC key, so repeat runs spend no new ε.
+2. Done: the API rejects query strings (HTTP 400) with tests in `backend/tests/test_hardening.py`.
 3. Done: "Try to break me" screen and privacy receipt.
 4. Re-run queued items when the worker takes control (`controllerchange`).
 5. QIF: replace the bit meter with a plain "distinct vectors sent" counter.

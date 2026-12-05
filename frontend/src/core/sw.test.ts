@@ -113,6 +113,7 @@ describe('service worker default deny', () => {
       ['POST', 'https://app.test/api/v1/other'],
       ['POST', BENCHMARK + '?exact_income=987654'],
       ['GET', 'https://app.test/api/v1/health?exact_income=987654'],
+      ['GET', 'https://app.test/api/v1/privacy/policy?exact_income=987654'],
       ['GET', 'https://app.test/api/v1/anything'],
       ['HEAD', 'https://app.test/api/v1/health'],
     ]

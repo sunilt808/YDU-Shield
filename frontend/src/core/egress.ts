@@ -28,7 +28,7 @@ export type LdpAggregateResult = {
   }>
 }
 
-const operationEndpoints: Record<string, string> = {
+export const operationEndpoints: Record<string, string> = {
   benchmark_comparison: '/api/v1/insights/benchmark',
   loan_eligibility: '/api/v1/insights/loan-eligibility',
   rate_percentile: '/api/v1/insights/rate-percentile',
@@ -93,7 +93,7 @@ function assertFirewallReady(): void {
 }
 
 export function resolveApiUrl(path: string): string {
-  if (!Object.values(operationEndpoints).includes(path) && path !== LDP_AGGREGATE_ENDPOINT && path !== '/api/v1/health' && path !== '/api/v1/insights/public-benchmarks') {
+  if (!Object.values(operationEndpoints).includes(path) && path !== LDP_AGGREGATE_ENDPOINT && path !== '/api/v1/health' && path !== '/api/v1/insights/public-benchmarks' && path !== '/api/v1/privacy/policy') {
     throw new EgressDenied(['endpoint'], 'Only allowlisted YDU-Shield API paths are permitted.')
   }
   return `${API_BASE}${path}`

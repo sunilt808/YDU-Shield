@@ -18,11 +18,12 @@ YDU-Shield is a browser-first application: the UI and policy engine live in Reac
 - `frontend/src/core/minimizer.ts`: five coarse categories (`income_band`, `dti_bucket`, `credit_tier`, `city_tier`, `loan_purpose`); missing credit utilization maps to `unknown` rather than being inferred from savings.
 - `frontend/src/core/egress.ts`: strict payload allowlist validation, response validation, and session counters (`outboundBytes`, `blockedRawAttempts`).
 - `frontend/src/core/leakageMeter.ts`: persistent IndexedDB interval-intersection min-entropy ($H_\infty$) model on a finite prior grid, guarded by Web Locks where available.
-- `frontend/src/core/ldp.ts` & `frontend/src/storage/epsilonBudget.ts`: optional client-side $k$-ary randomized response (`crypto.getRandomValues`) and atomic IndexedDB $\varepsilon$-budget accounting.
+- `frontend/src/core/ldp.ts`, `frontend/src/storage/ldpMemo.ts`, & `frontend/src/storage/epsilonBudget.ts`: optional client-side $k$-ary randomized response (`crypto.getRandomValues`), HMAC-keyed per-(field, value) memoization, and atomic IndexedDB $\varepsilon$-budget accounting.
+- `frontend/src/core/cover.ts`: opt-in decoy cover traffic for timing/volume noise.
 - `frontend/src/core/ledger.ts`: value-free SHA-256 hash chain, incremental Merkle roots, and non-extractable HMAC-SHA-256 signatures.
 - `frontend/src/worker/`: local financial calculations (`monthly_budget`, `savings_rate`, `dti_calculation`, `tax_estimate`, `utilization_check`) without DOM or network APIs.
 - `frontend/src/storage/`: encrypted profile vault, offline queue with retry backoff, and non-extractable WebCrypto key store.
-- `frontend/public/sw.js`: offline shell cache and default-deny firewall (four `POST` routes, two `GET` API routes, no query strings; bodies are re-serialized).
+- `frontend/public/sw.js`: offline shell cache and default-deny firewall (four `POST` routes, three `GET` API routes, no query strings; bodies are re-serialized).
 - `frontend/src/core/attacks.ts` & `components/BreakShield.tsx`: live attacks with a made-up secret.
 - `frontend/src/core/attacker.ts` & `components/AttackerView.tsx`: exact best-guesser LDP disclosure model and sampler check.
 - `frontend/src/core/receipt.ts`: per-operation privacy receipt.

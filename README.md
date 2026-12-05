@@ -9,8 +9,8 @@
 A browser-first personal finance app where **raw financial numbers never leave your device** — the server only ever sees a minimized, banded 5-field *"shadow"* of your profile.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-06b6d4.svg)](LICENSE)
-[![Backend Tests](https://img.shields.io/badge/backend%20pytest-103%20passed-10b981.svg)](#verification)
-[![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-47%20passed-10b981.svg)](#verification)
+[![Backend Tests](https://img.shields.io/badge/backend%20pytest-114%20passed-10b981.svg)](#verification)
+[![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-58%20passed-10b981.svg)](#verification)
 [![Playwright E2E](https://img.shields.io/badge/playwright%20E2E-14%20passed-10b981.svg)](#verification)
 [![Status](https://img.shields.io/badge/status-working%20prototype-f59e0b.svg)](#limitations)
 
@@ -222,8 +222,8 @@ npm run test:e2e
 ```
 
 Verified suite counts:
-- **Backend (`pytest`):** 103 passed
-- **Frontend unit (`vitest`):** 47 passed across 10 test files (plus `tsc --noEmit` and `vite build`)
+- **Backend (`pytest`):** 114 passed
+- **Frontend unit (`vitest`):** 58 passed across 12 test files (plus `tsc --noEmit` and `vite build`)
 - **Production browser E2E (`playwright`):** 14 passed
 
 `npm run test:e2e` builds the production bundle, starts the API and preview servers, then runs the Chromium privacy checks. Install Playwright Chromium once with `npx playwright install chromium` if missing.
@@ -241,8 +241,8 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 ## 🗺️ Project map
 
 - `docs/` — [architecture.md](docs/architecture.md), [api-contract.md](docs/api-contract.md), [data-flow.md](docs/data-flow.md), [threat-model.md](docs/threat-model.md), [privacy-audit.md](docs/privacy-audit.md), [v2-roadmap.md](docs/v2-roadmap.md), and UI captures in `docs/screenshots/`.
-- `frontend/src/core/` — classification, policy, minimization, privacy, finance, egress, LDP, ledger, adversarial firewall probes (`attacks.ts`), exact LDP attacker model (`attacker.ts`), and privacy receipts (`receipt.ts`).
-- `frontend/src/storage/` — IndexedDB, encryption keys, encrypted profile, epsilon budget, and offline queue.
+- `frontend/src/core/` — classification, policy, minimization, privacy, finance, egress, LDP, cover traffic (`cover.ts`), ledger, adversarial firewall probes (`attacks.ts`), exact LDP attacker model (`attacker.ts`), and privacy receipts (`receipt.ts`).
+- `frontend/src/storage/` — IndexedDB, encryption keys, encrypted profile, epsilon budget, keyed LDP memo (`ldpMemo.ts`), and offline queue.
 - `frontend/src/worker/` — private calculations isolated from the UI thread.
 - `frontend/src/components/` & `frontend/src/pages/` — navigation shell, icons, live firewall probe (`BreakShield.tsx`), LDP attacker view (`AttackerView.tsx`), and application screens.
 - `backend/` — FastAPI entrypoint (`app.py`), schemas (`schemas.py`), synthetic cohort engine (`cohort.py`), middleware (`middleware.py`), API routes (`routes.py`), LDP marginal estimator (`ldp.py`), and tests (`backend/tests/`).
@@ -255,7 +255,7 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 ## ⚠️ Limitations
 
 - **Trusted browser boundary:** YDU-Shield cannot protect local profile data if the browser runtime itself is compromised by XSS, malicious extensions, or device malware.
-- **Service-worker scope:** On pages it controls, the worker allows only four same-origin `POST` routes and two `GET` API routes, with no query strings, and forwards a re-serialized copy of the validated body. The production app refuses to send cohort or LDP requests while uncontrolled (first load, hard reload). Code that bypasses the app on an uncontrolled page, cross-origin requests, WebSockets, and static-file `GET` URLs are not covered.
+- **Service-worker scope:** On pages it controls, the worker allows only four same-origin `POST` routes and three `GET` API routes, with no query strings, and forwards a re-serialized copy of the validated body. The production app refuses to send cohort or LDP requests while uncontrolled (first load, hard reload). Code that bypasses the app on an uncontrolled page, cross-origin requests, WebSockets, and static-file `GET` URLs are not covered.
 - **At-rest vault key without passphrase:** The AES-GCM-256 vault key is non-extractable in IndexedDB but has no user passphrase or KDF; it protects data at rest, not against same-origin scripts.
 - **Local HMAC ledger consistency:** The audit ledger's HMAC key resides in the same browser storage, so the hash chain proves internal consistency rather than external immutability.
 - **Illustrative tax calculation:** Tax figures use FY2024-25 new-regime slabs and are illustrative only, not current or personalized tax advice.
@@ -286,11 +286,12 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 AI tools were used during development and review, and all code, security controls, documentation, and test suites were reviewed and verified by the author:
 
 - **GitHub Copilot** — code generation and implementation assistance.
-- **Antigravity / Gemini** — implementation, UI/UX refinements, bug fixes, automated verification, and documentation updates.
-- **Claude (Anthropic)** — QA review, planning, and documentation advice.
+- **Gemini** — implementation, UI/UX refinements, bug fixes, automated verification, and documentation updates.
+- **Claude** — QA review, planning, and documentation advice.
+- **Perplexity** — research and clarifications.
 
 ---
 
 ## Ignore policy
 
-The project `.gitignore` excludes ZIP/archive inputs, archive and review staging folders (`/archive/`, `/SNH26-Review-Report/`), environment files, dependency/build output, Python caches, logs, local-history directories, and Playwright reports/results. Structured documentation and screenshots live in `docs/`.
+The project `.gitignore` excludes ZIP/archive inputs, archive and review staging folders (`/archive/`, `/SNH26-Review-Report/`, `audit_screenshots/`), root scratch/changelog files (`/CHANGELOG.md`, `status.txt`, `*.tmp`), environment files, dependency/build output, Python caches, logs, local-history directories, and Playwright reports/results. Structured documentation and screenshots live in `docs/`.

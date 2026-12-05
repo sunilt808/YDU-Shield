@@ -33,7 +33,10 @@ __pycache__/
 .local-history/
 *.log
 
-# OS-generated files
+# Local notes, changelogs, and OS-generated files
+/CHANGELOG.md
+status.txt
+*.tmp
 .DS_Store
 Thumbs.db
 

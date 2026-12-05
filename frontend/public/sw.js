@@ -18,7 +18,7 @@ const POST_ENDPOINTS = {
   '/api/v1/insights/rate-percentile': 'rate_percentile',
 }
 const LDP_AGGREGATE_PATH = '/api/v1/ldp/aggregate'
-const GET_ENDPOINTS = new Set(['/api/v1/health', '/api/v1/insights/public-benchmarks'])
+const GET_ENDPOINTS = new Set(['/api/v1/health', '/api/v1/insights/public-benchmarks', '/api/v1/privacy/policy'])
 const VECTOR_FIELDS = Object.keys(VECTOR_VALUES)
 const ROOT_FIELDS = new Set(['operation_id', 'schema_version', 'request_id', 'derived_inputs'])
 

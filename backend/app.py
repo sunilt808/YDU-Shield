@@ -25,6 +25,7 @@ from routes import (
     benchmark,
     health,
     ldp_aggregate,
+    privacy_policy,
     loan_eligibility,
     processed_request_ids,
     public_benchmarks,
@@ -46,7 +47,7 @@ async def lifespan(app: FastAPI):
 is_production = os.getenv("ENV", "development").lower() == "production"
 app = FastAPI(
     title="YDU-Shield API",
-    description="Zero-trust synthetic cohort computations.",
+    description="Data-minimizing synthetic cohort computations.",
     version="2.0.0",
     docs_url=None if is_production else "/docs",
     redoc_url=None if is_production else "/redoc",
@@ -83,6 +84,7 @@ __all__ = [
     "engine",
     "estimate_marginals",
     "health",
+    "privacy_policy",
     "is_production",
     "ldp_aggregate",
     "lifespan",

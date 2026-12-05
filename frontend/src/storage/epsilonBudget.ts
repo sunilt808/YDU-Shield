@@ -9,7 +9,7 @@ const KEY = 'cohort-releases'
 
 function validSpent(record: EpsilonRecord | undefined): number {
   if (record === undefined) return 0
-  if (record.version !== 1 || !Number.isFinite(record.spent) || record.spent < 0 || record.spent > LDP_EPSILON_BUDGET) {
+  if (record.version !== 1 || !Number.isFinite(record.spent) || record.spent < 0 || record.spent > LDP_EPSILON_BUDGET + 1e-9) {
     throw new Error('Stored epsilon budget is invalid; remote randomized releases are disabled.')
   }
   return record.spent
@@ -34,7 +34,7 @@ export async function reserveEpsilon(epsilon: number): Promise<number> {
     request.onsuccess = () => {
       try {
         const spent = validSpent(request.result as EpsilonRecord | undefined)
-        if (spent + epsilon > LDP_EPSILON_BUDGET) {
+        if (spent + epsilon > LDP_EPSILON_BUDGET + 1e-9) {
           failure = new Error(`Local epsilon budget exhausted: ${spent.toFixed(2)} of ${LDP_EPSILON_BUDGET} epsilon has been spent.`)
           transaction.abort()
           return

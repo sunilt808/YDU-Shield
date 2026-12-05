@@ -7,12 +7,14 @@ import { decide } from './core/policy'
 import { findOperation } from './core/operations'
 import { postLdpAggregate, postMinimized, resolveApiUrl, validateEgress, validateLdpAggregate, validateLdpAggregateResult, isFirewallReady, FIREWALL_NOT_READY, EgressDenied, RetryableRequestError, type LdpAggregateResult, type MinimizedRequest } from './core/egress'
 import { initializeLeakageBudget, projectRemainingEntropyBits, recordCohortEmission, resetLeakageBudget } from './core/leakageMeter'
-import { generateSyntheticLdpReports, LDP_RELEASE_EPSILON, randomizeCohortVector } from './core/ldp'
+import { generateSyntheticLdpReports, LDP_RELEASE_EPSILON } from './core/ldp'
+import { scheduleDecoys } from './core/cover'
+import { commitLdpRelease, planLdpRelease, resetLdpMemo, type LdpReleasePlan } from './storage/ldpMemo'
 import { appendLedger, clearLedger as wipeLedger, createLedgerExport, getAllEntries, verifyChain, type LedgerEntry } from './core/ledger'
 import { clearLedgerHmacKey } from './storage/cryptoKeyStore'
 import { loadProfile, saveProfile, clearProfile as wipeProfile } from './storage/profileStorage'
 import { clearQueue as wipeQueue, dequeueOperation, enqueueOperation, getQueuedOperations, incrementRetry, markQueueNeedsAttention, updateQueuedOperation, type QueuedOperation } from './storage/offlineQueue'
-import { getEpsilonSpent, reserveEpsilon, resetEpsilonBudget } from './storage/epsilonBudget'
+import { getEpsilonSpent, resetEpsilonBudget } from './storage/epsilonBudget'
 import { calculateInsight, reconstructRate } from './core/finance'
 import { runLocalWorker } from './worker/client'
 import { Pages as PageSet } from './pages/Pages'
@@ -61,9 +63,10 @@ async function withAbortableRequest<T>(
   }
 }
 
-async function reserveLdpBudget(updateSpent: (spent: number) => void): Promise<void> {
+async function reserveLdpBudget(plan: LdpReleasePlan | undefined, updateSpent: (spent: number) => void): Promise<void> {
   try {
-    updateSpent(await reserveEpsilon(LDP_RELEASE_EPSILON))
+    if (!plan) throw new Error('No randomized release plan is available.')
+    updateSpent(await commitLdpRelease(plan))
   } catch (reason) {
     throw new EgressDenied(
       ['epsilon_budget'],
@@ -169,6 +172,12 @@ export default function App() {
   const [localLdpEnabled, setLocalLdpEnabled] = useState(() => {
     try { return localStorage.getItem('ydu-shield-local-ldp') === 'true' } catch { return false }
   })
+  const [coverTrafficEnabled, setCoverTrafficEnabled] = useState(() => {
+    try { return localStorage.getItem('ydu-shield-cover-traffic') === 'true' } catch { return false }
+  })
+  const coverTrafficRef = useRef(coverTrafficEnabled)
+  const [decoysSent, setDecoysSent] = useState(0)
+  const decoyController = useRef(new AbortController())
   const [epsilonSpent, setEpsilonSpent] = useState(0)
   const strictLocalOnlyRef = useRef(strictLocalOnly)
   const remoteRequests = useRef(new Set<AbortController>())
@@ -277,7 +286,11 @@ export default function App() {
       if (event.key === 'ydu-shield-strict-local') {
         const next = event.newValue === 'true'
         strictLocalOnlyRef.current = next
-        if (next) remoteRequests.current.forEach((controller) => controller.abort())
+        if (next) {
+      remoteRequests.current.forEach((controller) => controller.abort())
+      decoyController.current.abort()
+      decoyController.current = new AbortController()
+    }
         setStrictLocalOnly(next)
       }
       if (event.key === 'ydu-shield-local-ldp') setLocalLdpEnabled(event.newValue === 'true')
@@ -320,9 +333,11 @@ export default function App() {
       }
     }
     const shouldRandomize = operation.mode === 'cohort' && localLdpEnabled && queuedItem?.ldpEpsilon === undefined
+    let ldpPlan: LdpReleasePlan | undefined
     if (shouldRandomize) {
       try {
-        vector = randomizeCohortVector(vector)
+        ldpPlan = await planLdpRelease(vector)
+        vector = ldpPlan.vector
       } catch (reason) {
         setError(`Local randomized response failed closed: ${reason instanceof Error ? reason.message : String(reason)}`)
         return null
@@ -336,7 +351,7 @@ export default function App() {
     if (operation.mode === 'cohort' &&
         (policy.decision === 'TRANSFORM_AND_SEND' || policy.decision === 'QUEUED') &&
         (shouldRandomize || queuedItem?.ldpEpsilon !== undefined)) {
-      policy = { ...policy, reason: `${policy.reason} Local randomized response enabled (ε=${queuedItem?.ldpEpsilon ?? LDP_RELEASE_EPSILON} for this release).` }
+      policy = { ...policy, reason: `${policy.reason} Local randomized response enabled (ε=${queuedItem?.ldpEpsilon ?? LDP_RELEASE_EPSILON} for this release; repeat values are replayed from a keyed memo and cost no extra ε).` }
     }
     if (operation.mode === 'cohort' && apiReady === false && policy.decision === 'TRANSFORM_AND_SEND') {
       policy = { ...policy, decision: 'QUEUED', reason: 'Cohort API health check reports unavailable; only the minimized request is queued for retry.' }
@@ -354,7 +369,7 @@ export default function App() {
         const id = queuedItem?.id ?? crypto.randomUUID()
         const payload = { operation_id: opId, schema_version: '1.0' as const, request_id: id, derived_inputs: vector }
         validateEgress(payload)
-        if (shouldRandomize) await reserveLdpBudget(setEpsilonSpent)
+        if (shouldRandomize) await reserveLdpBudget(ldpPlan, setEpsilonSpent)
         await enqueueOperation({
           id, opId, label: operation.label, payload,
           queuedAt: queuedItem?.queuedAt ?? new Date().toISOString(),
@@ -377,7 +392,7 @@ export default function App() {
         // Check before charging any budget: nothing can be sent without the firewall.
         if (!isFirewallReady()) throw new EgressDenied(['service_worker'], FIREWALL_NOT_READY)
         if (shouldRandomize) {
-          await reserveLdpBudget(setEpsilonSpent)
+          await reserveLdpBudget(ldpPlan, setEpsilonSpent)
           payload.derived_inputs = vector
           if (queuedItem) {
             await updateQueuedOperation({ ...queuedItem, payload, ldpEpsilon: LDP_RELEASE_EPSILON })
@@ -401,6 +416,11 @@ export default function App() {
           },
         )
         if (envelope.status !== 'success') throw new Error(envelope.error ?? 'Cohort API returned an unsuccessful response.')
+        // Decoys are never ledgered as user operations: they carry no profile information and the counter
+        // in Settings reports them separately.
+        if (coverTrafficRef.current && !strictLocalOnlyRef.current) {
+          scheduleDecoys(policy, () => setDecoysSent((count) => count + 1), decoyController.current.signal)
+        }
         const entry = await appendLedger(opId, policy, payload, 'completed')
         return remoteResult(opId, operation.label, profile, policy, envelope, vector, wirePayload, wireBytes, performance.now() - started, entry)
       }
@@ -408,6 +428,7 @@ export default function App() {
       if (policy.decision === 'REMOTE_SAFE') {
         const endpoint = operation.endpoint
         if (!endpoint) throw new Error('No public reference endpoint is configured.')
+        if (!isFirewallReady()) throw new EgressDenied(['service_worker'], FIREWALL_NOT_READY)
         const response = await withAbortableRequest(
           remoteRequests.current,
           strictLocalOnlyRef.current,
@@ -637,7 +658,7 @@ export default function App() {
 
   const clearAll = useCallback(async () => {
     try {
-      await Promise.all([wipeProfile(), wipeLedger(), clearLedgerHmacKey(), wipeQueue(), resetEpsilonBudget(), resetLeakageBudget()])
+      await Promise.all([wipeProfile(), wipeLedger(), clearLedgerHmacKey(), wipeQueue(), resetEpsilonBudget(), resetLeakageBudget(), resetLdpMemo()])
       setProfileState(EMPTY_PROFILE)
       setResults([])
       setEpsilonSpent(0)
@@ -689,6 +710,17 @@ export default function App() {
     try { localStorage.setItem('ydu-shield-strict-local', String(next)) } catch { /* Browser storage is optional. */ }
   }, [])
 
+  const toggleCoverTraffic = useCallback(() => {
+    const next = !coverTrafficRef.current
+    coverTrafficRef.current = next
+    if (!next) {
+      decoyController.current.abort()
+      decoyController.current = new AbortController()
+    }
+    setCoverTrafficEnabled(next)
+    try { localStorage.setItem('ydu-shield-cover-traffic', String(next)) } catch { /* Browser storage is optional. */ }
+  }, [])
+
   const toggleLocalLdp = useCallback(() => {
     const next = !localLdpEnabled
     setLocalLdpEnabled(next)
@@ -713,7 +745,7 @@ export default function App() {
     screen, profile, setProfile,
     loadSample: () => setProfile(SAMPLE_PROFILE),
     clearProfile, online, strictLocalOnly, toggleStrictLocalOnly,
-    localLdpEnabled, toggleLocalLdp, epsilonSpent,
+    localLdpEnabled, toggleLocalLdp, epsilonSpent, coverTrafficEnabled, toggleCoverTraffic, decoysSent,
     results, lastResult, loadingId, error, runOperation,
     queue, drainQueue: (force?: boolean) => { void drainQueue(force) }, drainingQueue, runLdpAggregate,
     leakageRevision, resetQifBudget,

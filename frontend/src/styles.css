@@ -523,9 +523,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 .completion-card { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 15px 18px; color: #cbd5e1; font-size: 13px; }
 .completion-card b { color: #67e8f9; font-family: var(--mono); }
-.progress { height: 9px; overflow: hidden; border: 1px solid #263449; border-radius: 20px; background: #020817; }
+.progress { width: 100%; height: 9px; overflow: hidden; border: 1px solid #263449; border-radius: 20px; background: #020817; }
 .completion-card .progress { width: min(280px, 45%); }
-.progress i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #06b6d4, #34d399); transition: width .22s ease; }
+.progress, .share-track { appearance: none; -webkit-appearance: none; display: block; }
+.progress::-webkit-progress-bar, .share-track::-webkit-progress-bar { background: transparent; }
+.progress::-webkit-progress-value, .share-track::-webkit-progress-value { border-radius: 20px; background: linear-gradient(90deg, #06b6d4, #34d399); transition: width .22s ease; }
+.progress::-moz-progress-bar, .share-track::-moz-progress-bar { border-radius: 20px; background: linear-gradient(90deg, #06b6d4, #34d399); }
 
 .vault-group { display: grid; gap: 16px; padding-left: 18px; border-left: 4px solid var(--cyan); }
 .vault-group > div:first-child > p { margin: 5px 0 0; font-size: 12.5px; }
@@ -709,7 +712,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .ldp-field-block h3 { margin: 0 0 10px; text-transform: capitalize; font-size: 14px; color: #e2e8f0; }
 .share-bar { display: flex; align-items: center; gap: 8px; min-width: 96px; }
 .share-track { flex: 1; height: 6px; overflow: hidden; border-radius: 999px; background: #0f172a; border: 1px solid #263449; }
-.share-track i { display: block; height: 100%; background: linear-gradient(90deg, #06b6d4, #34d399); border-radius: inherit; }
 
 .decision-card { border-left: 4px solid var(--green); }
 .eyebrow { color: #6ee7b7; font: 600 11px var(--mono); letter-spacing: 1px; }

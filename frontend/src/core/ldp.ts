@@ -20,7 +20,7 @@ function randomUint32(): number {
   return sample[0]
 }
 
-function randomIndex(length: number): number {
+export function randomIndex(length: number): number {
   const limit = UINT32_RANGE - (UINT32_RANGE % length)
   let value = randomUint32()
   while (value >= limit) value = randomUint32()
@@ -41,6 +41,13 @@ function randomizeCategory<T extends string>(value: T, domain: readonly T[], eps
   return domain[alternativeIndex < sourceIndex ? alternativeIndex : alternativeIndex + 1]
 }
 
+export const LDP_FIELD_NAMES = Object.keys(FIELD_DOMAINS) as Array<keyof CohortVector>
+
+/** Randomize a single field. Exposed so releases can be memoized per (field, true value). */
+export function randomizeField<K extends keyof CohortVector>(field: K, value: CohortVector[K], epsilonPerField: number): CohortVector[K] {
+  return randomizeCategory(value as string, FIELD_DOMAINS[field] as readonly string[], epsilonPerField) as CohortVector[K]
+}
+
 export function randomizeCohortVector(vector: CohortVector, epsilonTotal = LDP_RELEASE_EPSILON): CohortVector {
   if (!Number.isFinite(epsilonTotal) || epsilonTotal <= 0 || epsilonTotal > LDP_EPSILON_BUDGET) {
     throw new RangeError(`epsilonTotal must be positive and no greater than ${LDP_EPSILON_BUDGET}.`)
@@ -55,7 +62,7 @@ export function randomizeCohortVector(vector: CohortVector, epsilonTotal = LDP_R
   }
 }
 
-function randomCohortVector(): CohortVector {
+export function randomCohortVector(): CohortVector {
   return {
     income_band: FIELD_DOMAINS.income_band[randomIndex(FIELD_DOMAINS.income_band.length)],
     dti_bucket: FIELD_DOMAINS.dti_bucket[randomIndex(FIELD_DOMAINS.dti_bucket.length)],

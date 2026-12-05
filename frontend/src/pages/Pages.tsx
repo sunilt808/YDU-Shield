@@ -64,6 +64,9 @@ export type PagesProps = {
   localLdpEnabled: boolean
   toggleLocalLdp: () => void
   epsilonSpent: number
+  coverTrafficEnabled: boolean
+  toggleCoverTraffic: () => void
+  decoysSent: number
   results: OperationResult[]
   lastResult: OperationResult | null
   loadingId: string | null
@@ -229,7 +232,7 @@ function Home() {
           </ul>
         </Card>
         <Card className="comparison comparison-safe">
-          <h3><ShieldCheckIcon size={15} /> YDU-Shield Zero-Trust Architecture</h3>
+          <h3><ShieldCheckIcon size={15} /> YDU-Shield Defense-in-Depth Architecture</h3>
           <ul>
             <li>Runs five sensitive calculations in an isolated local worker with <strong>zero network requests</strong>.</li>
             <li>Enforces a five-field cohort allowlist in the client, Service Worker, and FastAPI schema.</li>
@@ -472,7 +475,7 @@ function DataVault({ profile, setProfile, loadSample, clearProfile }: Pick<Pages
         <div>
           Profile completeness: <b>{filled}</b> / {PROFILE_FIELDS.length} fields populated <span className="muted">({completeness}%)</span>
         </div>
-        <div className="progress"><i style={{ width: `${completeness}%` }} /></div>
+        <progress className="progress" value={completeness} max={100} aria-label="Profile completeness" />
       </Card>
 
       {groups.map((group) => (
@@ -832,7 +835,7 @@ function AggregateResearchPanel({ runLdpAggregate, online, strictLocalOnly, apiR
                             <td>{estimate.estimated_count.toFixed(1)}</td>
                             <td>
                               <div className="share-bar">
-                                <div className="share-track"><i style={{ width: `${pct}%` }} /></div>
+                                <progress className="share-track" value={pct} max={100} aria-label="Share of reports" />
                                 <span>{pct.toFixed(0)}%</span>
                               </div>
                             </td>
@@ -1029,7 +1032,7 @@ function LeakagePanel({ snapshot, onReset }: { snapshot: ReturnType<typeof getLe
         <span>Remaining <b>{snapshot.remainingEntropyBits} bits</b> / {snapshot.initialEntropyBits} bits</span>
         <span>Leaked {snapshot.leakedBits} bits · threshold ≥ {snapshot.budgetThresholdBits}</span>
       </div>
-      <div className="progress"><i style={{ width: `${(snapshot.remainingEntropyBits / snapshot.initialEntropyBits) * 100}%` }} /></div>
+      <progress className="progress" value={(snapshot.remainingEntropyBits / snapshot.initialEntropyBits) * 100} max={100} aria-label="Remaining min-entropy" />
       <small>
         {snapshot.uniqueVectorsEmitted} unique vector{snapshot.uniqueVectorsEmitted === 1 ? '' : 's'} · {snapshot.boundaryTransitions} boundary shifts. Attempts are charged before egress; failures remain charged conservatively, and clearing browser storage resets this local budget. Randomized (LDP) releases are limited by ε instead and are not counted here.
       </small>
@@ -1343,7 +1346,7 @@ function AdversarialSimulator({ setProbe, strictLocalOnly }: Pick<PagesProps, 's
 }
 
 function Settings(props: PagesProps) {
-  const { profile, online, strictLocalOnly, toggleStrictLocalOnly, localLdpEnabled, toggleLocalLdp, epsilonSpent, queue, entries, chainOk, refreshDiagnostics, clearProfile, clearQueue, clearAll, exportLedger, apiReady, swActive } = props
+  const { profile, online, strictLocalOnly, toggleStrictLocalOnly, localLdpEnabled, toggleLocalLdp, epsilonSpent, coverTrafficEnabled, toggleCoverTraffic, decoysSent, queue, entries, chainOk, refreshDiagnostics, clearProfile, clearQueue, clearAll, exportLedger, apiReady, swActive } = props
   const [confirmWipe, setConfirmWipe] = useState(false)
   const fields = filledFields(profile)
 
@@ -1408,6 +1411,25 @@ function Settings(props: PagesProps) {
                 <i />
               </button>
               <span>{localLdpEnabled ? 'Enabled (randomize before egress)' : 'Disabled (coarsening only)'}</span>
+            </div>
+          }
+        />
+        <Setting
+          title="Cover Traffic (decoy queries)"
+          note={`After a real cohort query, send 1-2 decoy queries with uniformly random vectors at random delays (0.4-3 s). Decoys are independent of your profile, so they reveal nothing about it and cost no ε or QIF budget. They blur query timing and volume; they do NOT hide your IP address (that needs an OHTTP relay, which is not built). Decoys sent this session: ${decoysSent}.`}
+          action={
+            <div className="consent-switch">
+              <button
+                type="button"
+                role="switch"
+                aria-label="Cover traffic"
+                aria-checked={coverTrafficEnabled}
+                className={`switch ${coverTrafficEnabled ? 'switch-on' : ''}`}
+                onClick={toggleCoverTraffic}
+              >
+                <i />
+              </button>
+              <span>{coverTrafficEnabled ? 'Enabled' : 'Disabled'}</span>
             </div>
           }
         />

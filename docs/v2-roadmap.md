@@ -10,6 +10,8 @@ The SNH-WD-03 DataShadow Web requirements are the baseline. This roadmap keeps t
 - **Optional $\varepsilon$-LDP & marginal debiasing:** client-side $k$-ary randomized response (`ldp.ts`) with atomic IndexedDB $\varepsilon$-budget reservation (`epsilonBudget.ts`), server-side unbiased marginal estimator (`backend/ldp.py`) with `[0, n]` clipping/renormalization, `reliable` gating (`n < 200` or `0`/`n` counts), `null` confidence intervals when unreliable, and synthetic research demonstration panel. *(Note: the panel is a synthetic single-browser demonstration and does not aggregate real participants.)*
 - **Release foundation:** CSP and Trusted Types, browser security headers, Render/Vercel deployment templates, architecture/threat-model/API/data-flow docs, MIT license, and production-browser E2E tests.
 
+- **Hardening upgrade:** backend rejects query strings; proxy-aware rate-limit key (`TRUSTED_PROXY_HOPS`); security response headers; machine-readable `/api/v1/privacy/policy`; memoized randomized response (`storage/ldpMemo.ts`, HMAC-keyed, per field and true value); opt-in cover traffic (`core/cover.ts`); `REMOTE_SAFE` fetch gated on the firewall; CSP `style-src 'self'` (no `'unsafe-inline'`); "zero-trust" wording replaced with claims the code supports.
+
 ## Preserved advanced V2 scope — not yet complete
 
 1. **SimplePIR/WASM retrieval:** choose and validate a suitable implementation, expose a browser client, integrate a server-side database/query path, and test correctness, privacy boundaries, and latency. The candidate Rust crate is passively maintained and does not advertise a WASM/browser interface; it is not yet accepted as a production-ready dependency.
