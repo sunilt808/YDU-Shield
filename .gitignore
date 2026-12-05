@@ -1,0 +1,19 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+
+# Python environments and generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Secrets, local history, and logs
+.env
+.env.*
+*.zip
+.history/
+.local-history/
+*.log
