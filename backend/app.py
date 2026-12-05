@@ -1,41 +1,314 @@
 from __future__ import annotations
 
-from fastapi import FastAPI
+import bisect
+import logging
+import os
+import random
+import time
+from collections import Counter, defaultdict
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Literal
+from uuid import UUID
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 
-app = FastAPI(
-    title="Morrow local reference service",
-    docs_url=None,
-    redoc_url=None,
-)
+class CohortVector(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    income_band: Literal["0-5L", "5-10L", "10-20L", "20L+"]
+    dti_bucket: Literal["low", "medium", "high"]
+    credit_tier: Literal["prime", "near-prime", "subprime"]
+    city_tier: Literal["metro", "tier1", "tier2"]
+    loan_purpose: Literal["home", "vehicle", "education", "personal", "business"]
+
+
+class InsightRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str = Field(min_length=1, max_length=64)
+    schema_version: Literal["1.0"]
+    request_id: UUID
+    derived_inputs: CohortVector
+
+
+@dataclass(frozen=True)
+class SyntheticRecord:
+    vector: tuple[str, str, str, str, str]
+    dti_ratio: float
+    savings_rate: float
+    annual_rate: float
+    amount_lakhs: float
+    eligible_lenders: tuple[str, ...]
+
+
+class SyntheticCohort:
+    income_bands = ("0-5L", "5-10L", "10-20L", "20L+")
+    dti_buckets = ("low", "medium", "high")
+    credit_tiers = ("prime", "near-prime", "subprime")
+    city_tiers = ("metro", "tier1", "tier2")
+    purposes = ("home", "vehicle", "education", "personal", "business")
+    base_income = {"0-5L": 4.0, "5-10L": 14.0, "10-20L": 32.0, "20L+": 75.0}
+    credit_multiplier = {"prime": 1.25, "near-prime": 0.75, "subprime": 0.35}
+    purpose_multiplier = {"home": 1.4, "business": 1.1, "education": 0.85, "vehicle": 0.65, "personal": 0.5}
+    lender_by_credit = {
+        "prime": ("PSU Banks", "Private Banks", "NBFCs", "Digital Lenders"),
+        "near-prime": ("Private Banks", "NBFCs", "Digital Lenders"),
+        "subprime": ("NBFCs", "Digital Lenders"),
+    }
+
+    def __init__(self) -> None:
+        self.records: list[SyntheticRecord] = []
+        self.sorted_savings: list[float] = []
+        self.sorted_rates: list[float] = []
+        self.lookup: dict[int, dict[tuple[str, ...], list[SyntheticRecord]]] = {
+            size: defaultdict(list) for size in (2, 3, 4, 5)
+        }
+
+    @property
+    def count(self) -> int:
+        return len(self.records)
+
+    def load(self) -> None:
+        self.records.clear()
+        self.sorted_savings.clear()
+        self.sorted_rates.clear()
+        for index in self.lookup.values():
+            index.clear()
+        seed = int(os.getenv("COHORT_SEED", "20261201"))
+        randomizer = random.Random(seed)
+        city_effect = {"metro": -2.0, "tier1": 0.0, "tier2": 2.5}
+        city_rate = {"metro": -0.15, "tier1": 0.0, "tier2": 0.25}
+        credit_rate = {"prime": 8.2, "near-prime": 10.2, "subprime": 13.2}
+        dti_rate = {"low": -0.3, "medium": 0.4, "high": 1.4}
+        income_rate = {"0-5L": 0.9, "5-10L": 0.4, "10-20L": 0.0, "20L+": -0.35}
+        purpose_rate = {"home": -0.6, "education": -0.25, "vehicle": 0.3, "business": 0.75, "personal": 1.1}
+        dti_range = {"low": (0.05, 0.29), "medium": (0.30, 0.49), "high": (0.50, 0.75)}
+
+        for _ in range(50_000):
+            income = randomizer.choice(self.income_bands)
+            debt = randomizer.choice(self.dti_buckets)
+            credit = randomizer.choice(self.credit_tiers)
+            city = randomizer.choice(self.city_tiers)
+            purpose = randomizer.choice(self.purposes)
+            low, high = dti_range[debt]
+            dti_value = randomizer.uniform(low, high)
+            rate = (
+                credit_rate[credit] + dti_rate[debt] + income_rate[income]
+                + city_rate[city] + purpose_rate[purpose]
+                + (dti_value - low) * 1.6 + randomizer.gauss(0, 0.22)
+            )
+            savings = min(80.0, max(0.0, randomizer.gauss(
+                {"low": 30, "medium": 20, "high": 10}[debt] + city_effect[city], 9.5
+            )))
+            amount = max(
+                0.5,
+                self.base_income[income] * self.credit_multiplier[credit]
+                * self.purpose_multiplier[purpose] * (1.15 - 0.5 * dti_value)
+                * randomizer.uniform(0.75, 1.25),
+            )
+            vector = (income, debt, credit, city, purpose)
+            row = SyntheticRecord(
+                vector=vector,
+                dti_ratio=dti_value,
+                savings_rate=savings,
+                annual_rate=rate,
+                amount_lakhs=amount,
+                eligible_lenders=self.lender_by_credit[credit],
+            )
+            self.records.append(row)
+            for size in range(3, 6):
+                self.lookup[size][vector[:size]].append(row)
+            self.lookup[2][(debt, credit)].append(row)
+
+        self.sorted_savings = sorted(row.savings_rate for row in self.records)
+        self.sorted_rates = sorted(row.annual_rate for row in self.records)
+
+    def cohort(self, vector: CohortVector) -> tuple[list[SyntheticRecord], str]:
+        values = tuple(vector.model_dump().values())
+        levels = ((5, "full_5d"), (4, "generalized_purpose"),
+                  (3, "generalized_city_purpose"), (2, "generalized_income_city_purpose"))
+        for size, name in levels:
+            key = values[1:3] if size == 2 else values[:size]
+            rows = self.lookup[size].get(key, [])
+            if len(rows) >= 50:
+                return rows, name
+        return self.records, "population_fallback"
+
+    def benchmark(self, vector: CohortVector) -> dict[str, object]:
+        cohort, level = self.cohort(vector)
+        average = sum(row.savings_rate for row in cohort) / max(1, len(cohort))
+        percentile = round(bisect.bisect_right(self.sorted_savings, average) / max(1, len(self.records)) * 100)
+        if percentile >= 75:
+            band, comparison = "top 25%", "above_benchmark"
+        elif percentile >= 50:
+            band, comparison = "top 50%", "above_benchmark"
+        elif percentile >= 25:
+            band, comparison = "bottom 50%", "at_benchmark"
+        else:
+            band, comparison = "bottom 25%", "below_benchmark"
+        floor = int(average // 10 * 10)
+        savings_band = f"{floor}–{floor + 10}%"
+        return {
+            "percentile_band": band,
+            "benchmark_band": savings_band,
+            "comparison": comparison,
+            "cohort_size": len(cohort),
+            "explanation": (
+                f"The {vector.city_tier}/{vector.loan_purpose} cohort "
+                f"({vector.income_band} income, {vector.dti_bucket} DTI, {vector.credit_tier} credit; "
+                f"k={len(cohort):,}, {level}) has an average savings range of {savings_band}; "
+                f"its reference standing is {band}."
+            ),
+        }
+
+    def eligibility(self, vector: CohortVector) -> dict[str, object]:
+        cohort, level = self.cohort(vector)
+        counts: Counter[str] = Counter(lender for row in cohort for lender in row.eligible_lenders)
+        lender_order = ("PSU Banks", "Private Banks", "NBFCs", "Digital Lenders")
+        tiers = [name for name in lender_order if counts[name] >= len(cohort) * 0.5]
+        if not tiers:
+            tiers = ["NBFCs", "Digital Lenders"]
+        amounts = sorted(row.amount_lakhs for row in cohort)
+        low = amounts[min(len(amounts) - 1, int(0.25 * (len(amounts) - 1)))]
+        high = amounts[min(len(amounts) - 1, int(0.75 * (len(amounts) - 1)))]
+        amount_band = f"₹{max(1, round(low))}L–₹{max(1, round(high))}L"
+        products = {
+            "home": ["Home Loan", "LAP"], "vehicle": ["Car Loan", "Two-Wheeler Loan"],
+            "education": ["Education Loan", "Study Abroad Loan"],
+            "personal": ["Personal Loan", "Top-Up Loan"], "business": ["Business Loan", "MSME Loan"],
+        }
+        return {
+            "eligible_tiers": tiers,
+            "max_amount_band": amount_band,
+            "recommended_products": products[vector.loan_purpose],
+            "explanation": f"Illustrative lender availability from {len(cohort):,} synthetic cohort records ({level}); verify terms directly with each lender.",
+        }
+
+    def rate_percentile(self, vector: CohortVector) -> dict[str, object]:
+        cohort, level = self.cohort(vector)
+        base_rate = sum(row.annual_rate for row in cohort) / max(1, len(cohort))
+        mean_dti = sum(row.dti_ratio for row in cohort) / max(1, len(cohort))
+        numerator = sum((row.dti_ratio - mean_dti) * (row.annual_rate - base_rate) for row in cohort)
+        denominator = sum((row.dti_ratio - mean_dti) ** 2 for row in cohort)
+        dti_coefficient = numerator / denominator if denominator > 1e-12 else 0.85
+        if abs(dti_coefficient) < 0.05:
+            dti_coefficient = 0.85
+        rank = bisect.bisect_right(self.sorted_rates, base_rate) / max(1, len(self.sorted_rates)) * 100
+        percentile = f"top {round(100-rank)}% rate" if rank >= 50 else f"bottom {round(rank)}% rate"
+        tier_adjustment = {"prime": -0.5, "near-prime": 0.0, "subprime": 1.2}[vector.credit_tier]
+        return {
+            "base_rate": round(base_rate, 3),
+            "dti_coefficient": round(dti_coefficient, 3),
+            "tier_adjustment": tier_adjustment,
+            "percentile_band": percentile,
+            "explanation": f"Synthetic cohort curve from {len(cohort):,} records ({level}); private DTI is applied only in your browser.",
+        }
+
+    def public_rates(self) -> dict[str, object]:
+        prime = [row.annual_rate for row in self.records if row.vector[2] == "prime"]
+        subprime = [row.annual_rate for row in self.records if row.vector[2] == "subprime"]
+        average_savings = sum(row.savings_rate for row in self.records) / max(1, len(self.records))
+        return {
+            "total_profiles": self.count,
+            "population_avg_savings": f"{average_savings:.1f}%",
+            "prime_avg_rate": f"{sum(prime) / max(1, len(prime)):.2f}%",
+            "subprime_avg_rate": f"{sum(subprime) / max(1, len(subprime)):.2f}%",
+            "explanation": f"Aggregate indicators across {self.count:,} synthetic reference profiles; no personal fields are included.",
+        }
+
+
+engine = SyntheticCohort()
+request_counts: dict[str, list[float]] = defaultdict(list)
+logger = logging.getLogger("ydu_shield")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    engine.load()
+    app.state.cohort_engine = engine
+    yield
+
+
+app = FastAPI(title="YDU-Shield API", description="Zero-trust synthetic cohort computations.", version="2.0.0", docs_url=None, redoc_url=None, lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "https://ydu-shield.vercel.app",
+    ],
     allow_credentials=False,
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
 
 
-@app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"state": "ready", "scope": "loopback"}
+@app.middleware("http")
+async def privacy_and_rate_limit(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path != "/api/v1/health" and os.getenv("DISABLE_RATE_LIMIT") != "1":
+        now = time.monotonic()
+        client = request.client.host if request.client else "local"
+        recent = [stamp for stamp in request_counts[client] if now - stamp < 60]
+        if len(recent) >= 20:
+            return JSONResponse({"detail": "Rate limit exceeded. Try again shortly."}, status_code=429, headers={"Retry-After": "60"})
+        recent.append(now)
+        request_counts[client] = recent
+    started = time.perf_counter()
+    response = await call_next(request)
+    logger.info(
+        "request method=%s path=%s status=%d latency_ms=%.1f",
+        request.method,
+        path,
+        response.status_code,
+        (time.perf_counter() - started) * 1000,
+    )
+    return response
 
 
-@app.get("/api/market-summary")
-def market_summary() -> dict[str, object]:
-    return {
-        "label": "Illustrative reference set",
-        "generated_from": "synthetic-only",
-        "profiles": 12480,
-        "typical_savings_rate": 18.6,
-        "median_cash_buffer_months": 2.8,
-        "categories": [
-            {"name": "Essentials", "share": 51},
-            {"name": "Future you", "share": 23},
-            {"name": "Flexible", "share": 26},
-        ],
-        "notice": "Population-style figures are fabricated for this local demo.",
-    }
+@app.get("/api/v1/health")
+def health() -> dict[str, object]:
+    return {"status": "ready", "scope": "loopback", "version": "2.0.0", "synthetic_profiles": engine.count}
+
+
+def response(operation: str, request_id: UUID | None, result: dict[str, object]) -> dict[str, object]:
+    body: dict[str, object] = {"status": "success", "operation_id": operation, "result": result}
+    if request_id is not None:
+        body["request_id"] = str(request_id)
+    return body
+
+
+def route_request(req: InsightRequest, expected_operation: str) -> tuple[SyntheticCohort, CohortVector]:
+    if req.operation_id != expected_operation:
+        raise HTTPException(status_code=400, detail="operation_id mismatch for this endpoint.")
+    return engine, req.derived_inputs
+
+
+@app.post("/api/v1/insights/benchmark")
+def benchmark(req: InsightRequest) -> dict[str, object]:
+    cohort, vector = route_request(req, "benchmark_comparison")
+    return response(req.operation_id, req.request_id, cohort.benchmark(vector))
+
+
+@app.post("/api/v1/insights/loan-eligibility")
+def loan_eligibility(req: InsightRequest) -> dict[str, object]:
+    cohort, vector = route_request(req, "loan_eligibility")
+    return response(req.operation_id, req.request_id, cohort.eligibility(vector))
+
+
+@app.post("/api/v1/insights/rate-percentile")
+def rate_percentile(req: InsightRequest) -> dict[str, object]:
+    cohort, vector = route_request(req, "rate_percentile")
+    return response(req.operation_id, req.request_id, cohort.rate_percentile(vector))
+
+
+@app.get("/api/v1/insights/public-benchmarks")
+def public_benchmarks() -> dict[str, object]:
+    return response("market_benchmarks_public", None, engine.public_rates())

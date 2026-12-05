@@ -1,59 +1,44 @@
-const COARSE_KEYS = new Set([
-  'income_range',
-  'debt_load',
-  'cash_buffer',
-  'region_group',
-  'goal_category',
-])
+import { classifyField } from './classifier'
+import { validateEgress } from './egress'
+import type { CohortVector } from './minimizer'
 
-const SENSITIVE_TERMS = [
-  'income',
-  'salary',
-  'balance',
-  'account',
-  'routing',
-  'email',
-  'phone',
-  'address',
-  'identity',
-  'ssn',
-]
-
-export function inspectField(field: string): {
-  allowed: boolean
-  reason: string
-  tier: 'coarse' | 'sensitive' | 'unknown'
-} {
-  const normalized = field.trim().toLowerCase()
-
-  if (COARSE_KEYS.has(normalized)) {
-    return {
-      allowed: true,
-      reason: 'Known broad category. This demo still keeps it on-device.',
-      tier: 'coarse',
-    }
-  }
-
-  if (SENSITIVE_TERMS.some((term) => normalized.includes(term))) {
-    return {
-      allowed: false,
-      reason: 'Contains a sensitive-data marker; retain locally and refuse egress.',
-      tier: 'sensitive',
-    }
-  }
-
+export function inspectField(field: string, value?: unknown) {
+  const info = classifyField(field, value)
   return {
-    allowed: false,
-    reason: 'Unrecognized fields are denied by default.',
-    tier: 'unknown',
+    ...info,
+    allowed: info.sensitivity === 'DERIVED' || info.sensitivity === 'PUBLIC',
+    tier: info.sensitivity === 'DERIVED' || info.sensitivity === 'PUBLIC' ? 'coarse' as const
+      : info.sensitivity === 'SENSITIVE_RAW' ? 'sensitive' as const : 'unknown' as const,
+    reason: info.description,
   }
 }
 
 export function inspectPayloadShape(payload: unknown): { allowed: boolean; blocked: string[] } {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return { allowed: false, blocked: ['payload shape'] }
+  try {
+    validateEgress(payload)
+    return { allowed: true, blocked: [] }
+  } catch (error) {
+    if (error && typeof error === 'object' && 'fields' in error) {
+      return { allowed: false, blocked: (error as { fields: string[] }).fields }
+    }
+    return { allowed: false, blocked: ['payload'] }
   }
+}
 
-  const blocked = Object.keys(payload).filter((key) => !COARSE_KEYS.has(key))
-  return { allowed: blocked.length === 0, blocked }
+export function createProbePayload(field: string, value: unknown): unknown {
+  const vector: Record<string, unknown> = {
+    income_band: '5-10L',
+    dti_bucket: 'low',
+    credit_tier: 'prime',
+    city_tier: 'metro',
+    loan_purpose: 'home',
+  }
+  vector[field] = value
+  const safeVector = vector as unknown as CohortVector
+  return {
+    operation_id: 'benchmark_comparison',
+    schema_version: '1.0',
+    request_id: crypto.randomUUID(),
+    derived_inputs: safeVector,
+  }
 }

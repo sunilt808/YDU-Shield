@@ -1,0 +1,16 @@
+{
+  "name": "YDU-Shield",
+  "short_name": "YDU-Shield",
+  "description": "Your Data yours — with our Shield.",
+  "theme_color": "#070d19",
+  "background_color": "#070d19",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "start_url": "/",
+  "scope": "/",
+  "lang": "en",
+  "categories": ["finance", "productivity", "utilities"],
+  "icons": [
+    { "src": "/shield-logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
