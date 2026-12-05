@@ -15,7 +15,7 @@ describe('FY2024-25 new-regime tax boundaries', () => {
   })
 
   it('computes the expected slab tax at ₹7.75 lakh and ₹12 lakh', () => {
-    expect(taxAt(775_000).value).toBe('₹33,800')
-    expect(taxAt(1_200_000).value).toBe('₹93,600')
+    expect(taxAt(775_000).value).toBe('₹28,600')
+    expect(taxAt(1_200_000).value).toBe('₹83,200')
   })
 })

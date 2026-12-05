@@ -1,7 +1,34 @@
 import { calculateInsight } from '../core/finance'
 import type { FinanceProfile, InsightResult } from '../core/model'
+import computeWorkerUrl from './computeWorker.ts?worker&url'
+
+type TrustedScriptUrlValue = { toString: () => string }
+type TrustedTypesApi = {
+  createPolicy: (
+    name: string,
+    rules: { createScriptURL: (value: string) => string },
+  ) => { createScriptURL: (value: string) => TrustedScriptUrlValue }
+}
+type WindowWithTrustedTypes = Window & { trustedTypes?: TrustedTypesApi }
 
 let worker: Worker | null = null
+let workerPolicy: { createScriptURL: (value: string) => TrustedScriptUrlValue } | null = null
+
+function resolveWorkerScriptUrl(): string | TrustedScriptUrlValue {
+  const rawUrl = new URL(computeWorkerUrl, window.location.href).href
+  const trustedTypesApi = typeof window === 'undefined' ? undefined : (window as WindowWithTrustedTypes).trustedTypes
+  if (!trustedTypesApi) return rawUrl
+  workerPolicy ??= trustedTypesApi.createPolicy('ydu-shield-worker', {
+    createScriptURL: (value) => {
+      const parsed = new URL(value, window.location.href)
+      if (parsed.origin !== window.location.origin || (!parsed.pathname.startsWith('/assets/') && !parsed.pathname.startsWith('/src/worker/'))) {
+        throw new TypeError('Worker script URL must be a same-origin local compute bundle.')
+      }
+      return parsed.href
+    },
+  })
+  return workerPolicy.createScriptURL(rawUrl)
+}
 
 export function runLocalWorker(operationId: string, profile: FinanceProfile): Promise<InsightResult> {
   const localInputs: FinanceProfile = {
@@ -10,12 +37,13 @@ export function runLocalWorker(operationId: string, profile: FinanceProfile): Pr
     liquidSavings: profile.liquidSavings,
     monthlyDebt: profile.monthlyDebt,
     creditCeiling: profile.creditCeiling,
+    creditOutstanding: profile.creditOutstanding,
     deductions: profile.deductions,
   }
   if (typeof Worker === 'undefined') return Promise.resolve(calculateInsight(operationId, localInputs))
   return new Promise((resolve, reject) => {
     try {
-      worker ??= new Worker(new URL('./computeWorker.ts', import.meta.url), { type: 'module' })
+      worker ??= new Worker(resolveWorkerScriptUrl() as unknown as string, { type: 'module' })
       const requestId = crypto.randomUUID()
       const timeout = window.setTimeout(() => {
         cleanup()

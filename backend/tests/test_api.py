@@ -111,3 +111,20 @@ def test_adversarial_fields_return_redacted_422(
     response = client.post("/api/v1/insights/benchmark", json=request)
     assert response.status_code == 422
     assert canary not in response.text
+
+
+def test_rate_limiter_prunes_stale_clients_and_bounds_capacity(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend.request_counts.clear()
+    monkeypatch.setattr(backend, "MAX_RATE_LIMIT_CLIENTS", 3)
+
+    assert backend.allow_rate_limited_request("10.0.0.1", 10.0) is True
+    assert backend.allow_rate_limited_request("10.0.0.2", 20.0) is True
+    assert backend.allow_rate_limited_request("10.0.0.3", 30.0) is True
+    # Fourth distinct active client within window evicts oldest entry to stay bounded.
+    assert backend.allow_rate_limited_request("10.0.0.4", 40.0) is True
+    assert list(backend.request_counts) == ["10.0.0.2", "10.0.0.3", "10.0.0.4"]
+
+    # After the 60s window expires, stale client entries are pruned automatically.
+    assert backend.allow_rate_limited_request("10.0.0.5", 105.0) is True
+    assert list(backend.request_counts) == ["10.0.0.5"]
+    backend.request_counts.clear()

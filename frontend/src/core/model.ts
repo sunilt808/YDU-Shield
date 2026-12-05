@@ -14,6 +14,7 @@ export type FinanceProfile = {
   liquidSavings?: number
   monthlyDebt?: number
   creditCeiling?: number
+  creditOutstanding?: number
   deductions?: number
   loanAmount?: number
   panNumber?: string
@@ -38,6 +39,7 @@ export const SAMPLE_PROFILE: FinanceProfile = {
   liquidSavings: 18_000,
   monthlyDebt: 12_000,
   creditCeiling: 60_000,
+  creditOutstanding: 12_000,
   deductions: 50_000,
   panNumber: 'ABCDE1234F',
   accountNumber: '1234567890',
@@ -62,8 +64,9 @@ export const PROFILE_FIELDS: Array<{
   { key: 'liquidSavings', field: 'exact_balance', label: 'Account Balance', group: 'financial', unit: '₹' },
   { key: 'loanAmount', field: 'loan_amount', label: 'Loan Amount', group: 'financial', unit: '₹' },
   { key: 'creditCeiling', field: 'credit_limit', label: 'Credit Limit', group: 'financial', unit: '₹' },
+  { key: 'creditOutstanding', field: 'credit_outstanding', label: 'Credit Outstanding', group: 'financial', unit: '₹' },
   { key: 'monthlyDebt', field: 'loan_emi', label: 'Existing EMI', group: 'financial', unit: '₹' },
-  { key: 'deductions', field: 'deductions', label: 'Tax Deductions', group: 'financial', unit: '₹' },
+  { key: 'deductions', field: 'deductions', label: 'Eligible Tax Deductions', group: 'financial', unit: '₹' },
   { key: 'region', field: 'city_tier', label: 'City Tier', group: 'preference', kind: 'city' },
   { key: 'goal', field: 'loan_purpose', label: 'Loan Purpose', group: 'preference', kind: 'purpose' },
 ]

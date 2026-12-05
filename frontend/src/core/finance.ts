@@ -1,22 +1,22 @@
 import type { FinanceProfile, InsightResult } from './model'
-import type { CohortVector } from './minimizer'
 
 const money = (amount: number) => `₹${Math.round(Number.isFinite(amount) ? amount : 0).toLocaleString('en-IN')}`
 const finite = (value: number | undefined) => Number.isFinite(value) ? value ?? 0 : 0
 
-function computeNewRegimeTax(taxable: number): number {
-  if (!Number.isFinite(taxable) || taxable <= 700_000) return 0
-  const slabTax = taxable <= 900_000 ? 15_000 + (taxable - 600_000) * 0.1
-    : taxable <= 1_200_000 ? 45_000 + (taxable - 900_000) * 0.15
-      : taxable <= 1_500_000 ? 90_000 + (taxable - 1_200_000) * 0.2
-        : 150_000 + (taxable - 1_500_000) * 0.3
-  return Math.min(slabTax, taxable - 700_000)
+function computeFy2024_25NewRegimeTax(taxable: number): number {
+  if (!Number.isFinite(taxable) || taxable <= 300_000) return 0
+  const slabTax = Math.min(taxable - 300_000, 400_000) * 0.05
+    + Math.max(0, Math.min(taxable - 700_000, 300_000)) * 0.1
+    + Math.max(0, Math.min(taxable - 1_000_000, 200_000)) * 0.15
+    + Math.max(0, Math.min(taxable - 1_200_000, 300_000)) * 0.2
+    + Math.max(0, taxable - 1_500_000) * 0.3
+  if (taxable <= 700_000) return 0
+  return Math.max(0, Math.min(slabTax, taxable - 700_000))
 }
 
 export function calculateInsight(key: string, profile: FinanceProfile): InsightResult {
   const income = finite(profile.monthlyIncome)
   const expenses = finite(profile.monthlySpending)
-  const balance = finite(profile.liquidSavings)
   const emi = finite(profile.monthlyDebt)
   const limit = finite(profile.creditCeiling)
   const surplus = income - expenses
@@ -37,27 +37,20 @@ export function calculateInsight(key: string, profile: FinanceProfile): InsightR
   }
   if (key === 'tax_estimate') {
     const taxable = Math.max(0, income * 12 - 75_000 - Math.max(0, finite(profile.deductions)))
-    const baseTax = computeNewRegimeTax(taxable)
+    const baseTax = computeFy2024_25NewRegimeTax(taxable)
     const total = baseTax * 1.04
-    return currency(key, 'Tax Estimate', money(total), 'Illustrative FY2024-25 new-regime estimate including 4% cess; not tax advice', ['exact_income', 'deductions'], 'Annual estimate computed locally using illustrative new-regime slabs.', { Taxable: money(taxable), 'Base tax': money(baseTax), Cess: money(total - baseTax), Regime: 'New FY2024-25' })
+    return currency(key, 'Tax Estimate', money(total), 'Illustrative FY2024-25 new-regime estimate including 4% cess; not current tax advice', ['exact_income', 'deductions'], 'Uses FY2024-25 slabs and rebate and assumes entered deductions qualify; eligibility is not checked.', { Taxable: money(taxable), 'Base tax': money(baseTax), Cess: money(total - baseTax), Regime: 'New FY2024-25' })
   }
-  const utilization = limit > 0 ? Math.max(0, balance) / limit * 100 : 0
-  return currency('utilization_check', 'Credit Utilization', `${utilization.toFixed(1)}%`, utilization < 30 ? 'Prime tier — below the illustrative 30% target' : utilization < 60 ? 'Near-prime — aim below 30%' : 'High — consider paying down the balance', ['exact_balance', 'credit_limit'], 'Exact balance and credit limit are used in your browser and are never sent.', { Balance: money(balance), Limit: money(limit), Available: money(limit - balance), Target: '<30%' })
-}
-
-export function makeCoarsePreview(profile: FinanceProfile): CohortVector {
-  const annualIncome = finite(profile.monthlyIncome) * 12
-  const income = finite(profile.monthlyIncome)
-  const dti = income > 0 ? finite(profile.monthlyDebt) / income : 1
-  const limit = finite(profile.creditCeiling)
-  const utilization = limit > 0 ? finite(profile.liquidSavings) / limit : 1
-  return {
-    income_band: annualIncome < 500_000 ? '0-5L' : annualIncome < 1_000_000 ? '5-10L' : annualIncome < 2_000_000 ? '10-20L' : '20L+',
-    dti_bucket: dti < 0.3 ? 'low' : dti < 0.5 ? 'medium' : 'high',
-    credit_tier: utilization < 0.3 ? 'prime' : utilization < 0.6 ? 'near-prime' : 'subprime',
-    city_tier: profile.region ?? 'tier1',
-    loan_purpose: profile.goal ?? 'personal',
-  }
+  const outstanding = profile.creditOutstanding
+  const hasUtilization = Number.isFinite(outstanding) && Number.isFinite(profile.creditCeiling) && limit > 0
+  const utilization = hasUtilization ? Math.max(0, outstanding ?? 0) / limit * 100 : null
+  const utilizationLabel = utilization === null ? 'N/A' : `${utilization.toFixed(1)}%`
+  const caption = utilization === null
+    ? 'Enter a positive credit limit and an outstanding balance to calculate utilization.'
+    : utilization < 30 ? 'Below the illustrative 30% utilization target'
+      : utilization < 60 ? 'Near the illustrative 30% utilization target'
+        : 'High utilization — consider paying down the outstanding balance'
+  return currency('utilization_check', 'Credit Utilization', utilizationLabel, caption, ['credit_outstanding', 'credit_limit'], 'Exact outstanding balance and credit limit are used locally and are never sent.', { Outstanding: hasUtilization ? money(outstanding ?? 0) : '—', Limit: hasUtilization ? money(limit) : '—', Available: hasUtilization ? money(limit - (outstanding ?? 0)) : '—', Target: '<30%' })
 }
 
 export function formatMoney(value: number): string {
@@ -66,9 +59,10 @@ export function formatMoney(value: number): string {
 
 export function reconstructRate(
   profile: FinanceProfile,
-  curve: { base_rate: number; dti_coefficient: number; tier_adjustment: number },
+  curve: { base_rate: number; mean_dti: number; dti_coefficient: number; minimum_rate: number; maximum_rate: number },
 ): number {
   const income = finite(profile.monthlyIncome)
   const dti = income > 0 ? finite(profile.monthlyDebt) / income : 0.5
-  return Math.max(4, curve.base_rate + dti * curve.dti_coefficient + curve.tier_adjustment)
+  const reconstructed = curve.base_rate + (dti - curve.mean_dti) * curve.dti_coefficient
+  return Math.min(curve.maximum_rate, Math.max(curve.minimum_rate, reconstructed))
 }

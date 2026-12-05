@@ -18,13 +18,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ldp import MAX_EPSILON, MIN_EPSILON, estimate_marginals
+
 
 class CohortVector(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     income_band: Literal["0-5L", "5-10L", "10-20L", "20L+"]
     dti_bucket: Literal["low", "medium", "high"]
-    credit_tier: Literal["prime", "near-prime", "subprime"]
+    credit_tier: Literal["unknown", "prime", "near-prime", "subprime"]
     city_tier: Literal["metro", "tier1", "tier2"]
     loan_purpose: Literal["home", "vehicle", "education", "personal", "business"]
 
@@ -36,6 +38,24 @@ class InsightRequest(BaseModel):
     schema_version: Literal["1.0"]
     request_id: UUID
     derived_inputs: CohortVector
+
+
+class LDPReport(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    income_band: Literal["0-5L", "5-10L", "10-20L", "20L+"]
+    dti_bucket: Literal["low", "medium", "high"]
+    credit_tier: Literal["unknown", "prime", "near-prime", "subprime"]
+    city_tier: Literal["metro", "tier1", "tier2"]
+    loan_purpose: Literal["home", "vehicle", "education", "personal", "business"]
+
+
+class LDPBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["1.0"]
+    epsilon_total: float = Field(ge=MIN_EPSILON, le=MAX_EPSILON)
+    reports: list[LDPReport] = Field(min_length=50, max_length=500)
 
 
 @dataclass(frozen=True)
@@ -70,6 +90,9 @@ class SyntheticCohort:
         self.lookup: dict[int, dict[tuple[str, ...], list[SyntheticRecord]]] = {
             size: defaultdict(list) for size in (2, 3, 4, 5)
         }
+        self.unknown_credit_lookup: dict[int, dict[tuple[str, ...], list[SyntheticRecord]]] = {
+            size: defaultdict(list) for size in (2, 3, 4)
+        }
 
     @property
     def count(self) -> int:
@@ -80,6 +103,8 @@ class SyntheticCohort:
         self.sorted_savings.clear()
         self.sorted_rates.clear()
         for index in self.lookup.values():
+            index.clear()
+        for index in self.unknown_credit_lookup.values():
             index.clear()
         seed = int(os.getenv("COHORT_SEED", "20261201"))
         randomizer = random.Random(seed)
@@ -126,6 +151,9 @@ class SyntheticCohort:
             for size in range(3, 6):
                 self.lookup[size][vector[:size]].append(row)
             self.lookup[2][(debt, credit)].append(row)
+            without_credit = (income, debt, city, purpose)
+            for size in (2, 3, 4):
+                self.unknown_credit_lookup[size][without_credit[:size]].append(row)
 
         self.sorted_savings = sorted(row.savings_rate for row in self.records)
         self.sorted_rates = sorted(row.annual_rate for row in self.records)
@@ -133,9 +161,27 @@ class SyntheticCohort:
     def cohort(self, vector: CohortVector, k_min: int = 50) -> tuple[list[SyntheticRecord], str]:
         if k_min < 1:
             raise ValueError("k_min must be positive.")
-        values = tuple(vector.model_dump().values())
+        values = (
+            vector.income_band,
+            vector.dti_bucket,
+            vector.credit_tier,
+            vector.city_tier,
+            vector.loan_purpose,
+        )
+        if vector.credit_tier == "unknown":
+            without_credit = (vector.income_band, vector.dti_bucket, vector.city_tier, vector.loan_purpose)
+            levels = (
+                (4, "generalized_credit"),
+                (3, "generalized_credit_purpose"),
+                (2, "generalized_credit_city_purpose"),
+            )
+            for size, name in levels:
+                rows = self.unknown_credit_lookup[size].get(without_credit[:size], [])
+                if len(rows) >= k_min:
+                    return rows, name
+            raise RuntimeError(f"No credit-generalized cohort can satisfy k_min={k_min}.")
         levels = ((5, "full_5d"), (4, "generalized_purpose"),
-                  (3, "generalized_city_purpose"), (2, "generalized_income_city_purpose"))
+                  (3, "generalized_city_purpose"), (2, "generalized_dti_credit"))
         for size, name in levels:
             key = values[1:3] if size == 2 else values[:size]
             rows = self.lookup[size].get(key, [])
@@ -147,6 +193,7 @@ class SyntheticCohort:
 
     def benchmark(self, vector: CohortVector) -> dict[str, object]:
         cohort, level = self.cohort(vector)
+        credit_description = "credit tier generalized across tiers" if vector.credit_tier == "unknown" else f"{vector.credit_tier} credit"
         average = sum(row.savings_rate for row in cohort) / max(1, len(cohort))
         percentile = round(bisect.bisect_right(self.sorted_savings, average) / max(1, len(self.records)) * 100)
         if percentile >= 75:
@@ -166,7 +213,7 @@ class SyntheticCohort:
             "cohort_size": len(cohort),
             "explanation": (
                 f"The {vector.city_tier}/{vector.loan_purpose} cohort "
-                f"({vector.income_band} income, {vector.dti_bucket} DTI, {vector.credit_tier} credit; "
+                f"({vector.income_band} income, {vector.dti_bucket} DTI, {credit_description}; "
                 f"k={len(cohort):,}, {level}) has an average savings range of {savings_band}; "
                 f"its reference standing is {band}."
             ),
@@ -197,22 +244,24 @@ class SyntheticCohort:
 
     def rate_percentile(self, vector: CohortVector) -> dict[str, object]:
         cohort, level = self.cohort(vector)
+        credit_description = "credit tier generalized across tiers" if vector.credit_tier == "unknown" else "credit category reflected in its base rate"
         base_rate = sum(row.annual_rate for row in cohort) / max(1, len(cohort))
         mean_dti = sum(row.dti_ratio for row in cohort) / max(1, len(cohort))
         numerator = sum((row.dti_ratio - mean_dti) * (row.annual_rate - base_rate) for row in cohort)
         denominator = sum((row.dti_ratio - mean_dti) ** 2 for row in cohort)
-        dti_coefficient = numerator / denominator if denominator > 1e-12 else 0.85
-        if abs(dti_coefficient) < 0.05:
-            dti_coefficient = 0.85
+        dti_coefficient = numerator / denominator if denominator > 1e-12 else 0.0
         rank = bisect.bisect_right(self.sorted_rates, base_rate) / max(1, len(self.sorted_rates)) * 100
         percentile = f"top {round(100-rank)}% rate" if rank >= 50 else f"bottom {round(rank)}% rate"
-        tier_adjustment = {"prime": -0.5, "near-prime": 0.0, "subprime": 1.2}[vector.credit_tier]
+        minimum_rate = min(row.annual_rate for row in cohort)
+        maximum_rate = max(row.annual_rate for row in cohort)
         return {
             "base_rate": round(base_rate, 3),
+            "mean_dti": round(mean_dti, 3),
             "dti_coefficient": round(dti_coefficient, 3),
-            "tier_adjustment": tier_adjustment,
+            "minimum_rate": round(minimum_rate, 3),
+            "maximum_rate": round(maximum_rate, 3),
             "percentile_band": percentile,
-            "explanation": f"Synthetic cohort curve from {len(cohort):,} records ({level}); private DTI is applied only in your browser.",
+            "explanation": f"Synthetic cohort curve from {len(cohort):,} records ({level}); DTI is centered on the cohort mean and {credit_description}.",
         }
 
     def public_rates(self) -> dict[str, object]:
@@ -228,8 +277,13 @@ class SyntheticCohort:
         }
 
 
+RATE_LIMIT_WINDOW_SECONDS = 60.0
+RATE_LIMIT_MAX_REQUESTS = 20
+MAX_RATE_LIMIT_CLIENTS = 10_000
+
 engine = SyntheticCohort()
-request_counts: dict[str, list[float]] = defaultdict(list)
+request_counts: dict[str, list[float]] = {}
+request_counts_lock = threading.Lock()
 processed_request_ids: dict[str, float] = {}
 request_ids_lock = threading.Lock()
 logger = logging.getLogger("ydu_shield")
@@ -280,17 +334,40 @@ async def redact_validation_error(request: Request, error: RequestValidationErro
     return JSONResponse({"detail": details}, status_code=422)
 
 
+def allow_rate_limited_request(client: str, now: float) -> bool:
+    with request_counts_lock:
+        while request_counts:
+            oldest_client, oldest_stamps = next(iter(request_counts.items()))
+            if not oldest_stamps or now - oldest_stamps[-1] >= RATE_LIMIT_WINDOW_SECONDS:
+                del request_counts[oldest_client]
+            else:
+                break
+
+        recent = [
+            stamp
+            for stamp in request_counts.get(client, ())
+            if now - stamp < RATE_LIMIT_WINDOW_SECONDS
+        ]
+        if len(recent) >= RATE_LIMIT_MAX_REQUESTS:
+            request_counts[client] = recent
+            return False
+
+        recent.append(now)
+        request_counts.pop(client, None)
+        while len(request_counts) >= MAX_RATE_LIMIT_CLIENTS:
+            request_counts.pop(next(iter(request_counts)))
+        request_counts[client] = recent
+        return True
+
+
 @app.middleware("http")
 async def privacy_and_rate_limit(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path != "/api/v1/health" and os.getenv("DISABLE_RATE_LIMIT") != "1":
         now = time.monotonic()
         client = request.client.host if request.client else "local"
-        recent = [stamp for stamp in request_counts[client] if now - stamp < 60]
-        if len(recent) >= 20:
+        if not allow_rate_limited_request(client, now):
             return JSONResponse({"detail": "Rate limit exceeded. Try again shortly."}, status_code=429, headers={"Retry-After": "60"})
-        recent.append(now)
-        request_counts[client] = recent
     started = time.perf_counter()
     response = await call_next(request)
     logger.info(
@@ -351,3 +428,10 @@ def rate_percentile(req: InsightRequest) -> dict[str, object]:
 @app.get("/api/v1/insights/public-benchmarks")
 def public_benchmarks() -> dict[str, object]:
     return response("market_benchmarks_public", None, engine.public_rates())
+
+
+@app.post("/api/v1/ldp/aggregate")
+def ldp_aggregate(req: LDPBatchRequest) -> dict[str, object]:
+    reports = [report.model_dump() for report in req.reports]
+    result = estimate_marginals(reports, req.epsilon_total)
+    return response("ldp_marginal_aggregate", None, result)

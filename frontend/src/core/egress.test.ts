@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fc from 'fast-check'
-import { EgressDenied, validateEgress } from './egress'
+import { EgressDenied, getEgressMetrics, postMinimized, resetEgressMetrics, validateEgress } from './egress'
+import type { PolicyResult } from './policy'
 
 const request = () => ({
   operation_id: 'benchmark_comparison',
@@ -15,7 +16,25 @@ const request = () => ({
   },
 })
 
+const sendPolicy: PolicyResult = {
+  decision: 'TRANSFORM_AND_SEND',
+  reason: 'Minimized remote cohort query.',
+  fieldsUsed: ['exact_income'],
+  fieldsToTransmit: ['income_band', 'dti_bucket', 'credit_tier', 'city_tier', 'loan_purpose'],
+  blockedFields: [],
+  computedLocally: ['exact_income'],
+  timestamp: '2026-12-05T00:00:00.000Z',
+}
+
 describe('egress schema', () => {
+  beforeEach(() => {
+    resetEgressMetrics()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
   it('accepts only the exact minimized five-field payload', () => {
     expect(() => validateEgress(request())).not.toThrow()
   })
@@ -39,5 +58,31 @@ describe('egress schema', () => {
       ...request(),
       derived_inputs: { ...request().derived_inputs, income_band: '85000' },
     })).toThrow(EgressDenied)
+  })
+
+  it('tracks outboundBytes for passed requests and blockedRawAttempts for gate and SW rejections', async () => {
+    const validPayload = request()
+    const expectedBytes = new TextEncoder().encode(JSON.stringify(validPayload)).length
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: 'success' }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+
+    expect(getEgressMetrics()).toEqual({ outboundBytes: 0, blockedRawAttempts: 0 })
+
+    await postMinimized('/api/v1/insights/benchmark', validPayload, sendPolicy)
+    expect(getEgressMetrics()).toEqual({ outboundBytes: expectedBytes, blockedRawAttempts: 0 })
+
+    await expect(
+      postMinimized('/api/v1/insights/benchmark', { ...validPayload, exact_income: 85_000 }, sendPolicy),
+    ).rejects.toThrow(EgressDenied)
+    expect(getEgressMetrics()).toEqual({ outboundBytes: expectedBytes, blockedRawAttempts: 1 })
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: 'Blocked by SW' }), { status: 403, headers: { 'Content-Type': 'application/json' } }),
+    )
+    await expect(
+      postMinimized('/api/v1/insights/benchmark', validPayload, sendPolicy),
+    ).rejects.toThrow(EgressDenied)
+    expect(getEgressMetrics()).toEqual({ outboundBytes: expectedBytes, blockedRawAttempts: 2 })
   })
 })

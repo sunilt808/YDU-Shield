@@ -17,7 +17,7 @@ const csp = [
   "worker-src 'self' blob:",
   "manifest-src 'self'",
   "require-trusted-types-for 'script'",
-  "trusted-types ydu-shield-service-worker",
+  "trusted-types ydu-shield-service-worker ydu-shield-worker",
 ].join('; ')
 
 function precacheManifest(): Plugin {
@@ -65,6 +65,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    setupFiles: ['./src/vitest.setup.ts'],
     clearMocks: true,
   },
 })

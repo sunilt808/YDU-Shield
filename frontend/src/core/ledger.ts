@@ -140,30 +140,34 @@ export function appendLedger(
   resultStatus: LedgerEntry['resultStatus'],
 ): Promise<LedgerEntry> {
   const task = writing.then(async () => {
-    const entries = ordered(await listRecords<LedgerEntry>(DATABASE, STORE))
-    const previousHash = entries.length ? entries[entries.length - 1].currentHash : GENESIS
-    const timestamp = policy.timestamp
-    const payloadHash = await digest(JSON.stringify(payload ?? {}))
-    const id = `${String(entries.length + 1).padStart(10, '0')}-${Date.now()}-${crypto.randomUUID()}`
-    const partial = { id, previousHash, operationId, decision: policy.decision, reason: policy.reason,
-      timestamp, fieldsTransmitted: policy.fieldsToTransmit, blockedFields: policy.blockedFields,
-      payloadHash, resultStatus }
-    const currentHash = await digest(previousHash + JSON.stringify(content(partial)))
-    const leafHash = await digest(JSON.stringify({ ...content(partial), currentHash }))
-    const leaves = [...entries.map((entry) => entry.leafHash), leafHash]
-    const root = await merkleRoot(leaves)
-    const key = await getLedgerHmacKey()
-    const signed = `${previousHash}|${currentHash}|${leafHash}|${root}|${resultStatus}`
-    const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signed))
-    const entry: LedgerEntry = {
-      ...partial,
-      currentHash,
-      leafHash,
-      merkleRoot: root,
-      hmac: toHex(signature),
+    const append = async () => {
+      const entries = ordered(await listRecords<LedgerEntry>(DATABASE, STORE))
+      const previousHash = entries.length ? entries[entries.length - 1].currentHash : GENESIS
+      const timestamp = policy.timestamp
+      const payloadHash = await digest(JSON.stringify(payload ?? {}))
+      const id = `${String(entries.length + 1).padStart(10, '0')}-${Date.now()}-${crypto.randomUUID()}`
+      const partial = { id, previousHash, operationId, decision: policy.decision, reason: policy.reason,
+        timestamp, fieldsTransmitted: policy.fieldsToTransmit, blockedFields: policy.blockedFields,
+        payloadHash, resultStatus }
+      const currentHash = await digest(previousHash + JSON.stringify(content(partial)))
+      const leafHash = await digest(JSON.stringify({ ...content(partial), currentHash }))
+      const leaves = [...entries.map((entry) => entry.leafHash), leafHash]
+      const root = await merkleRoot(leaves)
+      const key = await getLedgerHmacKey()
+      const signed = `${previousHash}|${currentHash}|${leafHash}|${root}|${resultStatus}`
+      const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signed))
+      const entry: LedgerEntry = {
+        ...partial,
+        currentHash,
+        leafHash,
+        merkleRoot: root,
+        hmac: toHex(signature),
+      }
+      await putRecord(DATABASE, STORE, entry)
+      return entry
     }
-    await putRecord(DATABASE, STORE, entry)
-    return entry
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+    return locks ? locks.request('ydu-shield-ledger', append) : append()
   })
   writing = task.catch(() => undefined)
   return task

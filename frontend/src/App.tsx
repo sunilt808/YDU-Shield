@@ -5,12 +5,14 @@ import { EMPTY_PROFILE, SAMPLE_PROFILE, type FinanceProfile, type Screen } from 
 import { buildCohortVector, getTransformLog } from './core/minimizer'
 import { decide } from './core/policy'
 import { findOperation } from './core/operations'
-import { postMinimized, resolveApiUrl, validateEgress, EgressDenied } from './core/egress'
-import { projectRemainingEntropyBits, recordCohortEmission, resetLeakageBudget } from './core/leakageMeter'
+import { postLdpAggregate, postMinimized, resolveApiUrl, validateEgress, validateLdpAggregate, validateLdpAggregateResult, EgressDenied, RetryableRequestError, type LdpAggregateResult, type MinimizedRequest } from './core/egress'
+import { initializeLeakageBudget, projectRemainingEntropyBits, recordCohortEmission, resetLeakageBudget } from './core/leakageMeter'
+import { generateSyntheticLdpReports, LDP_RELEASE_EPSILON, randomizeCohortVector } from './core/ldp'
 import { appendLedger, clearLedger as wipeLedger, createLedgerExport, getAllEntries, verifyChain, type LedgerEntry } from './core/ledger'
 import { clearLedgerHmacKey } from './storage/cryptoKeyStore'
 import { loadProfile, saveProfile, clearProfile as wipeProfile } from './storage/profileStorage'
-import { clearQueue as wipeQueue, dequeueOperation, enqueueOperation, getQueuedOperations, incrementRetry, type QueuedOperation } from './storage/offlineQueue'
+import { clearQueue as wipeQueue, dequeueOperation, enqueueOperation, getQueuedOperations, incrementRetry, markQueueNeedsAttention, updateQueuedOperation, type QueuedOperation } from './storage/offlineQueue'
+import { getEpsilonSpent, reserveEpsilon, resetEpsilonBudget } from './storage/epsilonBudget'
 import { calculateInsight, reconstructRate } from './core/finance'
 import { runLocalWorker } from './worker/client'
 import { Pages as PageSet } from './pages/Pages'
@@ -56,6 +58,17 @@ async function withAbortableRequest<T>(
     return await request(controller.signal)
   } finally {
     controllers.delete(controller)
+  }
+}
+
+async function reserveLdpBudget(updateSpent: (spent: number) => void): Promise<void> {
+  try {
+    updateSpent(await reserveEpsilon(LDP_RELEASE_EPSILON))
+  } catch (reason) {
+    throw new EgressDenied(
+      ['epsilon_budget'],
+      `LDP release blocked because its local epsilon reservation failed: ${reason instanceof Error ? reason.message : String(reason)}`,
+    )
   }
 }
 
@@ -123,17 +136,20 @@ function remoteResult(
   } else {
     const base = Number(result.base_rate ?? 0)
     const coefficient = Number(result.dti_coefficient ?? 0)
-    const adjustment = Number(result.tier_adjustment ?? 0)
-    const dti = (profile.monthlyIncome ?? 0) > 0 ? (profile.monthlyDebt ?? 0) / (profile.monthlyIncome ?? 1) : 0.5
-    const personalized = reconstructRate(profile, { base_rate: base, dti_coefficient: coefficient, tier_adjustment: adjustment })
-    const localAdjustment = dti * coefficient
+    const meanDti = Number(result.mean_dti ?? 0)
+    const minimumRate = Number(result.minimum_rate ?? base)
+    const maximumRate = Number(result.maximum_rate ?? base)
+    const displayedBase = Number(base.toFixed(2))
+    const personalized = Number(reconstructRate(profile, { base_rate: base, mean_dti: meanDti, dti_coefficient: coefficient, minimum_rate: minimumRate, maximum_rate: maximumRate }).toFixed(2))
+    const localAdjustment = personalized - displayedBase
     formatted = `${personalized.toFixed(2)}% p.a.`
     value = personalized
     note = `Reconstructed in your browser from cohort curve parameters and your private local DTI. ${String(result.explanation ?? '')}`
     details['Your Reconstructed Rate'] = formatted
-    details['Cohort Base Rate'] = `${base}%`
-    details['Local DTI Adjustment'] = `${localAdjustment >= 0 ? '+' : ''}${localAdjustment.toFixed(2)}%`
-    details['Credit Tier Adj'] = `${adjustment >= 0 ? '+' : ''}${adjustment}%`
+    details['Cohort Base Rate'] = `${displayedBase.toFixed(2)}%`
+    details['Applied DTI Adjustment'] = `${localAdjustment >= 0 ? '+' : ''}${localAdjustment.toFixed(2)}%`
+    details['Cohort Mean DTI'] = `${(meanDti * 100).toFixed(1)}%`
+    details['Cohort Rate Range'] = `${minimumRate.toFixed(2)}–${maximumRate.toFixed(2)}%`
     details['Percentile Bracket'] = String(result.percentile_band ?? '—')
   }
   return {
@@ -150,6 +166,10 @@ export default function App() {
   const [strictLocalOnly, setStrictLocalOnly] = useState(() => {
     try { return sessionStorage.getItem('ydu-shield-strict-local') === 'true' } catch { return false }
   })
+  const [localLdpEnabled, setLocalLdpEnabled] = useState(() => {
+    try { return sessionStorage.getItem('ydu-shield-local-ldp') === 'true' } catch { return false }
+  })
+  const [epsilonSpent, setEpsilonSpent] = useState(0)
   const strictLocalOnlyRef = useRef(strictLocalOnly)
   const remoteRequests = useRef(new Set<AbortController>())
   const [results, setResults] = useState<OperationResult[]>([])
@@ -161,6 +181,7 @@ export default function App() {
   const [chainOk, setChainOk] = useState<boolean | null>(null)
   const [apiReady, setApiReady] = useState<boolean | null>(null)
   const [swActive, setSwActive] = useState(false)
+  const [leakageRevision, setLeakageRevision] = useState(0)
   const [drainingQueue, setDrainingQueue] = useState(false)
   const draining = useRef(false)
   const lastResult = results[0] ?? null
@@ -203,10 +224,15 @@ export default function App() {
     void loadProfile().then((stored) => { if (stored && active) setProfileState(stored) }).catch((reason: unknown) => {
       if (active) setStorageError(`Profile vault could not be loaded: ${reason instanceof Error ? reason.message : String(reason)}`)
     })
+    void getEpsilonSpent().then((spent) => { if (active) setEpsilonSpent(spent) }).catch((reason: unknown) => {
+      if (active) setStorageError(`Local privacy accounting could not be loaded: ${reason instanceof Error ? reason.message : String(reason)}`)
+    })
+    void initializeLeakageBudget().then(() => {
+      if (active) setLeakageRevision((revision) => revision + 1)
+    }).catch((reason: unknown) => {
+      if (active) setStorageError(`QIF privacy accounting could not be loaded: ${reason instanceof Error ? reason.message : String(reason)}`)
+    })
     void refreshDiagnostics()
-    fetch(resolveApiUrl('/api/v1/health')).then((response) => response.ok ? response.json() : Promise.reject()).then((data: { status?: string }) => {
-      if (active) setApiReady(data.status === 'ready')
-    }).catch(() => { if (active) setApiReady(false) })
     if (import.meta.env.PROD && 'serviceWorker' in navigator) {
       void registerServiceWorker()
         .then((registration) => setSwActive(Boolean(registration.active || registration.installing)))
@@ -216,6 +242,35 @@ export default function App() {
     }
     return () => { active = false }
   }, [refreshDiagnostics])
+
+  useEffect(() => {
+    let active = true
+    let controller: AbortController | undefined
+    const checkApi = async () => {
+      controller?.abort()
+      const requestController = new AbortController()
+      controller = requestController
+      try {
+        const response = await fetch(resolveApiUrl('/api/v1/health'), {
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: requestController.signal,
+        })
+        if (!response.ok) throw new Error(`Health check returned ${response.status}.`)
+        const data = await response.json() as { status?: string }
+        if (active) setApiReady(data.status === 'ready')
+      } catch {
+        if (active && !requestController.signal.aborted) setApiReady(false)
+      }
+    }
+    void checkApi()
+    const interval = window.setInterval(() => { void checkApi() }, 15_000)
+    return () => {
+      active = false
+      controller?.abort()
+      window.clearInterval(interval)
+    }
+  }, [])
 
   const setProfile = useCallback((next: FinanceProfile) => {
     setProfileState(next)
@@ -231,10 +286,46 @@ export default function App() {
   const execute = useCallback(async (opId: string, queuedItem?: QueuedOperation): Promise<OperationResult | null> => {
     const operation = findOperation(opId)
     if (!operation) return null
-    const vector = buildCohortVector(profile)
+    let vector = buildCohortVector(profile)
+    let replayPayload: MinimizedRequest | undefined
+    if (queuedItem) {
+      try {
+        const queuedPayload = queuedItem.payload
+        validateEgress(queuedPayload)
+        if (queuedPayload.operation_id !== opId) {
+          throw new EgressDenied(['queued request metadata'], 'Queued request does not match its stored operation.')
+        }
+        if (queuedItem.ldpEpsilon !== undefined && queuedItem.ldpEpsilon !== LDP_RELEASE_EPSILON) {
+          throw new EgressDenied(['queued privacy metadata'], 'Queued LDP epsilon metadata is invalid.')
+        }
+        replayPayload = queuedPayload
+        vector = queuedPayload.derived_inputs
+      } catch (reason) {
+        setError(`Queued operation refused: ${reason instanceof Error ? reason.message : String(reason)}`)
+        return null
+      }
+    }
+    const shouldRandomize = operation.mode === 'cohort' && localLdpEnabled && queuedItem?.ldpEpsilon === undefined
+    if (shouldRandomize) {
+      try {
+        vector = randomizeCohortVector(vector)
+      } catch (reason) {
+        setError(`Local randomized response failed closed: ${reason instanceof Error ? reason.message : String(reason)}`)
+        return null
+      }
+    }
     const projected = operation.mode === 'cohort' ? projectRemainingEntropyBits(vector) : Number.POSITIVE_INFINITY
-    const policy = decide(operation, profile, online, strictLocalOnlyRef.current, projected)
+    let policy = decide(operation, profile, online, strictLocalOnlyRef.current, projected)
+    if (operation.mode === 'cohort' &&
+        (policy.decision === 'TRANSFORM_AND_SEND' || policy.decision === 'QUEUED') &&
+        (shouldRandomize || queuedItem?.ldpEpsilon !== undefined)) {
+      policy = { ...policy, reason: `${policy.reason} Local randomized response enabled (ε=${queuedItem?.ldpEpsilon ?? LDP_RELEASE_EPSILON} for this release).` }
+    }
+    if (operation.mode === 'cohort' && apiReady === false && policy.decision === 'TRANSFORM_AND_SEND') {
+      policy = { ...policy, decision: 'QUEUED', reason: 'Cohort API health check reports unavailable; only the minimized request is queued for retry.' }
+    }
     const started = performance.now()
+    let attemptedPayload: MinimizedRequest | undefined
     try {
       if (policy.decision === 'LOCAL_ONLY') {
         const computed = await runLocalWorker(opId, profile)
@@ -246,7 +337,12 @@ export default function App() {
         const id = queuedItem?.id ?? crypto.randomUUID()
         const payload = { operation_id: opId, schema_version: '1.0' as const, request_id: id, derived_inputs: vector }
         validateEgress(payload)
-        await enqueueOperation({ id, opId, label: operation.label, payload, queuedAt: queuedItem?.queuedAt ?? new Date().toISOString() })
+        if (shouldRandomize) await reserveLdpBudget(setEpsilonSpent)
+        await enqueueOperation({
+          id, opId, label: operation.label, payload,
+          queuedAt: queuedItem?.queuedAt ?? new Date().toISOString(),
+          ...(shouldRandomize ? { ldpEpsilon: LDP_RELEASE_EPSILON } : {}),
+        })
         if ('serviceWorker' in navigator) {
           void navigator.serviceWorker.ready.then((registration) => {
             const syncRegistration = registration as ServiceWorkerRegistration & { sync?: { register: (tag: string) => Promise<void> } }
@@ -260,17 +356,31 @@ export default function App() {
       if (policy.decision === 'TRANSFORM_AND_SEND') {
         const endpoint = operation.endpoint
         if (!endpoint) throw new Error('No cohort endpoint is configured.')
-        const payload = { operation_id: opId, schema_version: '1.0' as const, request_id: queuedItem?.id ?? crypto.randomUUID(), derived_inputs: vector }
+        const payload: MinimizedRequest = replayPayload ?? { operation_id: opId, schema_version: '1.0', request_id: crypto.randomUUID(), derived_inputs: vector }
+        if (shouldRandomize) {
+          await reserveLdpBudget(setEpsilonSpent)
+          payload.derived_inputs = vector
+          if (queuedItem) {
+            await updateQueuedOperation({ ...queuedItem, payload, ldpEpsilon: LDP_RELEASE_EPSILON })
+          }
+        }
         validateEgress(payload)
+        attemptedPayload = payload
         const wirePayload = JSON.stringify(payload)
         const wireBytes = new TextEncoder().encode(wirePayload).length
         const envelope = await withAbortableRequest(
           remoteRequests.current,
           strictLocalOnlyRef.current,
-          (signal) => postMinimized<ServerEnvelope>(endpoint, payload, policy, signal),
+          (signal) => {
+            return recordCohortEmission(vector).catch((reason: unknown) => {
+              throw new EgressDenied(
+                ['qif_budget'],
+                `Cohort request refused because local QIF accounting could not be persisted: ${reason instanceof Error ? reason.message : String(reason)}`,
+              )
+            }).then(() => postMinimized<ServerEnvelope>(endpoint, payload, policy, signal))
+          },
         )
         if (envelope.status !== 'success') throw new Error(envelope.error ?? 'Cohort API returned an unsuccessful response.')
-        recordCohortEmission(vector)
         const entry = await appendLedger(opId, policy, payload, 'completed')
         return remoteResult(opId, operation.label, profile, policy, envelope, vector, wirePayload, wireBytes, performance.now() - started, entry)
       }
@@ -303,8 +413,57 @@ export default function App() {
       const entry = await appendLedger(opId, policy, {}, 'blocked')
       return { id: entry.id, opId, label: operation.label, value: 0, formatted: '', note: policy.reason, details: {}, policy, durationMs: performance.now() - started, timestamp: policy.timestamp }
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason)
+      let message = reason instanceof Error ? reason.message : String(reason)
       const cancelledByConsent = reason instanceof Error && reason.name === 'AbortError' && strictLocalOnlyRef.current
+      if (queuedItem && attemptedPayload && reason instanceof RetryableRequestError && reason.status === 409) {
+        try {
+          await updateQueuedOperation({
+            ...queuedItem,
+            payload: { ...attemptedPayload, request_id: crypto.randomUUID() },
+          })
+          message = 'The prior request ID was already processed; a fresh ID is scheduled with the same minimized payload.'
+        } catch (queueReason) {
+          message = `The prior request ID was already processed, but the queue could not be updated: ${queueReason instanceof Error ? queueReason.message : String(queueReason)}`
+        }
+      }
+      if (!queuedItem && operation.queueable && policy.decision === 'TRANSFORM_AND_SEND' &&
+          attemptedPayload && reason instanceof RetryableRequestError && !strictLocalOnlyRef.current) {
+        try {
+          const retryPayload = { ...attemptedPayload, request_id: crypto.randomUUID() }
+          const id = retryPayload.request_id
+          await enqueueOperation({
+            id,
+            opId,
+            label: operation.label,
+            payload: retryPayload,
+            queuedAt: new Date().toISOString(),
+            ...(shouldRandomize ? { ldpEpsilon: LDP_RELEASE_EPSILON } : {}),
+          })
+          await incrementRetry(id, message)
+          const queuedPolicy = {
+            ...policy,
+            decision: 'QUEUED' as const,
+            reason: `The cohort service failed transiently. The same minimized request is queued for retry. ${message}`,
+          }
+          const entry = await appendLedger(opId, queuedPolicy, retryPayload, 'pending')
+          setError(null)
+          return {
+            id: entry.id,
+            opId,
+            label: operation.label,
+            value: 0,
+            formatted: 'Queued for retry',
+            note: queuedPolicy.reason,
+            details: { 'Queue ID': id },
+            policy: queuedPolicy,
+            cohortVector: attemptedPayload.derived_inputs,
+            durationMs: performance.now() - started,
+            timestamp: queuedPolicy.timestamp,
+          }
+        } catch (queueReason) {
+          message = `Request failed and could not be queued: ${queueReason instanceof Error ? queueReason.message : String(queueReason)}`
+        }
+      }
       if (!cancelledByConsent) setError(message)
       const failedPolicy = reason instanceof EgressDenied
         ? { ...policy, decision: 'BLOCKED' as const, reason: message, blockedFields: reason.fields }
@@ -312,10 +471,10 @@ export default function App() {
           ? { ...policy, decision: 'BLOCKED' as const, reason: 'Remote request cancelled by Strict Local-Only consent.', fieldsToTransmit: [], blockedFields: policy.fieldsToTransmit }
           : policy
       const entry = await appendLedger(opId, failedPolicy, {}, reason instanceof EgressDenied ? 'blocked' : 'failed').catch(() => null)
-      if (entry) return { id: entry.id, opId, label: operation.label, value: 0, formatted: '', note: message, details: {}, policy: failedPolicy, durationMs: performance.now() - started, timestamp: policy.timestamp }
+      if (entry) return { id: entry.id, opId, label: operation.label, value: 0, formatted: '', note: message, details: {}, policy: failedPolicy, durationMs: performance.now() - started, timestamp: policy.timestamp, retryable: reason instanceof RetryableRequestError }
       return null
     }
-  }, [profile, online])
+  }, [profile, online, localLdpEnabled, apiReady])
 
   const runOperation = useCallback((opId: string) => {
     if (loadingId) return
@@ -329,16 +488,18 @@ export default function App() {
     })
   }, [execute, loadingId, refreshQueueAndLedger])
 
-  const drainQueue = useCallback(async () => {
-    if (!online || draining.current || strictLocalOnlyRef.current) return
+  const drainQueue = useCallback(async (force = false) => {
+    if (!online || apiReady !== true || draining.current || strictLocalOnlyRef.current) return
     draining.current = true
     setDrainingQueue(true)
     try {
       const pending = await getQueuedOperations()
       for (const item of pending) {
         if (strictLocalOnlyRef.current) break
+        if (item.status === 'needs_attention') continue
+        if (!force && item.nextAttemptAt && Date.parse(item.nextAttemptAt) > Date.now()) continue
         const op = findOperation(item.opId)
-        if (!op) { await incrementRetry(item.id); continue }
+        if (!op) { await markQueueNeedsAttention(item.id, 'The queued operation is no longer available.'); continue }
         try {
           validateEgress(item.payload)
           const result = await execute(item.opId, item)
@@ -347,15 +508,20 @@ export default function App() {
             await dequeueOperation(item.id)
           } else if (result?.policy.decision === 'BLOCKED') {
             if (strictLocalOnlyRef.current) break
-            await incrementRetry(item.id)
+            await markQueueNeedsAttention(item.id, result.note)
+          } else if (result?.policy.decision === 'TRANSFORM_AND_SEND') {
+            if (result.retryable) await incrementRetry(item.id, result.note)
+            else await markQueueNeedsAttention(item.id, result.note)
+          } else if (result?.policy.decision === 'QUEUED') {
+            break
           } else if (result) {
             await dequeueOperation(item.id)
           } else {
-            await incrementRetry(item.id)
+            await markQueueNeedsAttention(item.id, 'The queued operation did not return a result.')
           }
-        } catch {
+        } catch (reason) {
           if (strictLocalOnlyRef.current) break
-          await incrementRetry(item.id)
+          await markQueueNeedsAttention(item.id, reason instanceof Error ? reason.message : String(reason))
         }
       }
     } finally {
@@ -363,11 +529,49 @@ export default function App() {
       setDrainingQueue(false)
       await refreshQueueAndLedger()
     }
-  }, [online, execute, refreshQueueAndLedger])
+  }, [online, apiReady, execute, refreshQueueAndLedger])
+
+  const runLdpAggregate = useCallback(async (reportCount: number, epsilonTotal: number): Promise<LdpAggregateResult> => {
+    if (strictLocalOnlyRef.current) throw new EgressDenied([], 'LDP aggregation is disabled by Strict Local-Only consent.')
+    if (!online) throw new Error('LDP aggregation requires an online connection.')
+    if (apiReady !== true) throw new Error('LDP aggregation is unavailable until the cohort API reports ready.')
+    const payload = {
+      schema_version: '1.0' as const,
+      epsilon_total: epsilonTotal,
+      reports: generateSyntheticLdpReports(reportCount, epsilonTotal),
+    }
+    validateLdpAggregate(payload)
+    const policy: PolicyResult = {
+      decision: 'TRANSFORM_AND_SEND',
+      reason: 'Only locally generated synthetic randomized reports are sent; no personal profile is used.',
+      fieldsUsed: [],
+      fieldsToTransmit: ['synthetic randomized cohort reports'],
+      blockedFields: [],
+      computedLocally: [],
+      timestamp: new Date().toISOString(),
+    }
+    const envelope = await withAbortableRequest(
+      remoteRequests.current,
+      strictLocalOnlyRef.current,
+      (signal) => postLdpAggregate<ServerEnvelope>(payload, policy, signal),
+    )
+    if (envelope.status !== 'success' || !envelope.result) {
+      throw new Error(envelope.error ?? 'LDP aggregate API returned an unsuccessful response.')
+    }
+    validateLdpAggregateResult(envelope.result)
+    await appendLedger('ldp_marginal_aggregate', policy, payload, 'completed')
+    await refreshDiagnostics()
+    return envelope.result
+  }, [apiReady, online, refreshDiagnostics])
 
   useEffect(() => {
-    if (online && queue.length > 0 && !strictLocalOnly) void drainQueue()
-  }, [online, queue.length, strictLocalOnly, drainQueue])
+    if (!online || apiReady !== true || queue.length === 0 || strictLocalOnly) return
+    const pending = queue.filter((item) => item.status !== 'needs_attention')
+    if (pending.length === 0) return
+    const nextAttempt = Math.min(...pending.map((item) => item.nextAttemptAt ? Date.parse(item.nextAttemptAt) : Date.now()))
+    const timer = window.setTimeout(() => { void drainQueue() }, Math.max(0, nextAttempt - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [online, apiReady, queue, strictLocalOnly, drainQueue])
 
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return
@@ -413,11 +617,12 @@ export default function App() {
 
   const clearAll = useCallback(async () => {
     try {
-      await Promise.all([wipeProfile(), wipeLedger(), clearLedgerHmacKey(), wipeQueue()])
+      await Promise.all([wipeProfile(), wipeLedger(), clearLedgerHmacKey(), wipeQueue(), resetEpsilonBudget(), resetLeakageBudget()])
       setProfileState(EMPTY_PROFILE)
       setResults([])
+      setEpsilonSpent(0)
+      setLeakageRevision((revision) => revision + 1)
       setStorageError(null)
-      resetLeakageBudget()
       await refreshDiagnostics()
       return true
     } catch (reason) {
@@ -446,6 +651,16 @@ export default function App() {
     }
   }, [refreshDiagnostics])
 
+  const resetQifBudget = useCallback(async () => {
+    try {
+      await resetLeakageBudget()
+      setLeakageRevision((revision) => revision + 1)
+      setStorageError(null)
+    } catch (reason) {
+      setStorageError(`QIF privacy budget reset failed: ${reason instanceof Error ? reason.message : String(reason)}`)
+    }
+  }, [])
+
   const toggleStrictLocalOnly = useCallback(() => {
     const next = !strictLocalOnlyRef.current
     strictLocalOnlyRef.current = next
@@ -453,6 +668,12 @@ export default function App() {
     setStrictLocalOnly(next)
     try { sessionStorage.setItem('ydu-shield-strict-local', String(next)) } catch { /* Browser storage is optional. */ }
   }, [])
+
+  const toggleLocalLdp = useCallback(() => {
+    const next = !localLdpEnabled
+    setLocalLdpEnabled(next)
+    try { sessionStorage.setItem('ydu-shield-local-ldp', String(next)) } catch { /* Browser storage is optional. */ }
+  }, [localLdpEnabled])
 
   const setProbe = useCallback((field: string, value: string, blocked: boolean, reason: string) => {
     void value
@@ -472,15 +693,25 @@ export default function App() {
     screen, profile, setProfile,
     loadSample: () => setProfile(SAMPLE_PROFILE),
     clearProfile, online, strictLocalOnly, toggleStrictLocalOnly,
+    localLdpEnabled, toggleLocalLdp, epsilonSpent,
     results, lastResult, loadingId, error, runOperation,
-    queue, drainQueue: () => { void drainQueue() }, drainingQueue,
+    queue, drainQueue: (force?: boolean) => { void drainQueue(force) }, drainingQueue, runLdpAggregate,
+    leakageRevision, resetQifBudget,
     clearQueue: () => { void clearQueue() },
     entries, chainOk, refreshDiagnostics: () => { void refreshDiagnostics() },
     clearLedger: () => { void clearLedger() },
     clearAll: () => { void clearAll() }, exportLedger, apiReady, swActive, setProbe,
   }
 
-  return <Frame screen={screen} profile={profile} online={online} eventCount={entries.length}>
+  return <Frame
+    screen={screen}
+    profile={profile}
+    online={online}
+    eventCount={entries.length}
+    queueCount={queue.length}
+    strictLocalOnly={strictLocalOnly}
+    apiReady={apiReady}
+  >
     {storageError && <div className="notice error-notice" role="alert">Storage error: {storageError}</div>}
     <PageSet {...pageProps} />
   </Frame>

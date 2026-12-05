@@ -1,4 +1,5 @@
 import type { CohortVector } from './minimizer'
+import { getRecord, putRecord } from '../storage/idb'
 
 type Interval = { start: number; end: number }
 type ProfileConstraints = {
@@ -29,6 +30,7 @@ const DTI_INTERVALS: Record<CohortVector['dti_bucket'], Interval> = {
   high: { start: 50, end: 200 },
 }
 const UTILIZATION_INTERVALS: Record<CohortVector['credit_tier'], Interval> = {
+  unknown: { start: 0, end: 300 },
   prime: { start: 0, end: 30 },
   'near-prime': { start: 30, end: 60 },
   subprime: { start: 60, end: 300 },
@@ -47,8 +49,88 @@ export const INITIAL_ENTROPY_BITS = Number(Math.log2(
 ).toFixed(2))
 export const MINIMUM_ENTROPY_BITS = 6
 
+type PersistedLeakageState = {
+  version: 1
+  constraints: ProfileConstraints
+  emittedVectorKeys: string[]
+}
+
+const DATABASE = 'ydu-shield-qif-budget'
+const STORE = 'budget'
+const KEY = 'state'
+const PROFILE_KEYS = ['income', 'dti', 'utilization', 'city', 'purpose'] as const
 let constraints: ProfileConstraints = structuredClone(PROFILE_DOMAIN)
 let emittedVectors = new Set<string>()
+let writing: Promise<unknown> = Promise.resolve()
+
+function initialState(): PersistedLeakageState {
+  return { version: 1, constraints: structuredClone(PROFILE_DOMAIN), emittedVectorKeys: [] }
+}
+
+function withBudgetLock<T>(action: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  if (locks) return locks.request('ydu-shield-qif-budget', action)
+  const task = writing.then(action)
+  writing = task.catch(() => undefined)
+  return task
+}
+
+function parseState(value: unknown): PersistedLeakageState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Stored QIF budget is invalid; remote cohort queries are disabled.')
+  }
+  const record = value as Record<string, unknown>
+  const savedConstraints = record.constraints
+  const emitted = record.emittedVectorKeys
+  if (record.version !== 1 || !savedConstraints || typeof savedConstraints !== 'object' ||
+      Array.isArray(savedConstraints) || !Array.isArray(emitted) ||
+      emitted.some((key) => typeof key !== 'string')) {
+    throw new Error('Stored QIF budget is invalid; remote cohort queries are disabled.')
+  }
+  const parsed = {} as ProfileConstraints
+  const constraintRecord = savedConstraints as Record<string, unknown>
+  for (const key of PROFILE_KEYS) {
+    const interval = constraintRecord[key]
+    if (!interval || typeof interval !== 'object' || Array.isArray(interval)) {
+      throw new Error('Stored QIF budget constraints are invalid; remote cohort queries are disabled.')
+    }
+    const bounds = interval as Record<string, unknown>
+    const domain = PROFILE_DOMAIN[key]
+    if (typeof bounds.start !== 'number' || !Number.isFinite(bounds.start) ||
+        typeof bounds.end !== 'number' || !Number.isFinite(bounds.end) ||
+        bounds.start < domain.start || bounds.end > domain.end || bounds.start > bounds.end) {
+      throw new Error('Stored QIF budget constraints are invalid; remote cohort queries are disabled.')
+    }
+    parsed[key] = { start: bounds.start, end: bounds.end }
+  }
+  return { version: 1, constraints: parsed, emittedVectorKeys: emitted as string[] }
+}
+
+function applyState(state: PersistedLeakageState): void {
+  constraints = structuredClone(state.constraints)
+  emittedVectors = new Set(state.emittedVectorKeys)
+}
+
+async function loadState(): Promise<PersistedLeakageState> {
+  const stored = await getRecord<unknown>(DATABASE, STORE, KEY)
+  return stored === undefined ? initialState() : parseState(stored)
+}
+
+async function saveState(): Promise<void> {
+  await putRecord(DATABASE, STORE, {
+    version: 1,
+    constraints,
+    emittedVectorKeys: [...emittedVectors],
+  } satisfies PersistedLeakageState, KEY)
+}
+
+export async function initializeLeakageBudget(): Promise<void> {
+  await withBudgetLock(async () => {
+    const state = await loadState()
+    applyState(state)
+    if (await getRecord<unknown>(DATABASE, STORE, KEY) === undefined) await saveState()
+  })
+}
 
 function keyOf(vector: CohortVector): string {
   return [vector.income_band, vector.dti_bucket, vector.credit_tier, vector.city_tier, vector.loan_purpose].join('|')
@@ -93,13 +175,21 @@ export function projectRemainingEntropyBits(candidate: CohortVector): number {
   return Number(entropyBits(candidateConstraints(candidate)).toFixed(2))
 }
 
-export function recordCohortEmission(candidate: CohortVector): number {
-  const key = keyOf(candidate)
-  if (!emittedVectors.has(key)) {
-    constraints = candidateConstraints(candidate)
-    emittedVectors.add(key)
-  }
-  return getLeakageSnapshot().remainingEntropyBits
+export async function recordCohortEmission(candidate: CohortVector): Promise<number> {
+  return withBudgetLock(async () => {
+    applyState(await loadState())
+    const key = keyOf(candidate)
+    if (!emittedVectors.has(key)) {
+      const nextConstraints = candidateConstraints(candidate)
+      if (entropyBits(nextConstraints) < MINIMUM_ENTROPY_BITS) {
+        throw new Error('Privacy budget exhausted: this cohort query would reduce remaining min-entropy below the configured threshold.')
+      }
+      constraints = nextConstraints
+      emittedVectors.add(key)
+      await saveState()
+    }
+    return getLeakageSnapshot().remainingEntropyBits
+  })
 }
 
 export function getLeakageSnapshot() {
@@ -115,8 +205,9 @@ export function getLeakageSnapshot() {
   }
 }
 
-export function resetLeakageBudget() {
-  constraints = structuredClone(PROFILE_DOMAIN)
-  emittedVectors = new Set<string>()
-  return getLeakageSnapshot()
+export async function resetLeakageBudget(): Promise<void> {
+  await withBudgetLock(async () => {
+    applyState(initialState())
+    await saveState()
+  })
 }

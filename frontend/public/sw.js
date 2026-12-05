@@ -2,13 +2,13 @@ const CACHE = 'ydu-shield-shell-v2.0.0'
 const PROHIBITED = new Set([
   'pan_number', 'aadhaar_number', 'account_number', 'ifsc_code',
   'exact_income', 'exact_expenses', 'exact_balance', 'loan_amount',
-  'credit_limit', 'loan_emi', 'deductions', 'name', 'email', 'phone',
+  'credit_limit', 'credit_outstanding', 'loan_emi', 'deductions', 'name', 'email', 'phone',
   'address', 'dob', 'password', 'token', 'ssn', 'upi_id', 'cvv', 'card_number',
 ])
 const VECTOR_VALUES = {
   income_band: new Set(['0-5L', '5-10L', '10-20L', '20L+']),
   dti_bucket: new Set(['low', 'medium', 'high']),
-  credit_tier: new Set(['prime', 'near-prime', 'subprime']),
+  credit_tier: new Set(['unknown', 'prime', 'near-prime', 'subprime']),
   city_tier: new Set(['metro', 'tier1', 'tier2']),
   loan_purpose: new Set(['home', 'vehicle', 'education', 'personal', 'business']),
 }
@@ -17,6 +17,8 @@ const POST_ENDPOINTS = {
   '/api/v1/insights/loan-eligibility': 'loan_eligibility',
   '/api/v1/insights/rate-percentile': 'rate_percentile',
 }
+const LDP_AGGREGATE_PATH = '/api/v1/ldp/aggregate'
+const VECTOR_FIELDS = Object.keys(VECTOR_VALUES)
 const ROOT_FIELDS = new Set(['operation_id', 'schema_version', 'request_id', 'derived_inputs'])
 
 function normalizeKey(key) {
@@ -45,6 +47,27 @@ async function guardPost(request) {
     const body = JSON.parse(await request.clone().text())
     const forbidden = findForbidden(body)
     const objectBody = body && typeof body === 'object' && !Array.isArray(body)
+    const pathname = new URL(request.url).pathname
+    if (pathname === LDP_AGGREGATE_PATH) {
+      const rootFields = objectBody ? Object.keys(body) : []
+      const allowedRoot = ['schema_version', 'epsilon_total', 'reports']
+      const extra = rootFields.filter((key) => !allowedRoot.includes(key))
+      const reports = objectBody ? body.reports : null
+      const epsilon = objectBody ? body.epsilon_total : null
+      const invalid = !objectBody || body.schema_version !== '1.0' ||
+        typeof epsilon !== 'number' || !Number.isFinite(epsilon) || epsilon < 0.1 || epsilon > 5 ||
+        !Array.isArray(reports) || reports.length < 50 || reports.length > 500 ||
+        rootFields.length !== allowedRoot.length
+      const invalidReports = Array.isArray(reports) && reports.some((report) => {
+        if (!report || typeof report !== 'object' || Array.isArray(report)) return true
+        const keys = Object.keys(report)
+        if (keys.length !== VECTOR_FIELDS.length || keys.some((key) => !Object.hasOwn(VECTOR_VALUES, key))) return true
+        return VECTOR_FIELDS.some((key) => !VECTOR_VALUES[key].has(report[key]))
+      })
+      const blocked = [...new Set([...forbidden, ...extra, ...(invalid || invalidReports ? ['ldp_aggregate_payload'] : [])])]
+      if (blocked.length) return deny(blocked, 'Blocked by YDU-Shield LDP egress firewall.')
+      return fetch(request)
+    }
     const vector = objectBody ? body.derived_inputs : null
     const objectVector = vector && typeof vector === 'object' && !Array.isArray(vector)
     const rootKeys = objectBody ? Object.keys(body) : []
@@ -59,7 +82,7 @@ async function guardPost(request) {
     const invalidValues = objectVector
       ? expectedVectorKeys.filter((key) => !VECTOR_VALUES[key].has(vector[key]))
       : []
-    const expectedOperation = POST_ENDPOINTS[new URL(request.url).pathname]
+    const expectedOperation = POST_ENDPOINTS[pathname]
     const invalidOperation = !expectedOperation || body.operation_id !== expectedOperation
     const invalidMetadata = body.schema_version !== '1.0' ||
       typeof body.request_id !== 'string' ||

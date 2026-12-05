@@ -17,6 +17,7 @@ const profileFields: Record<string, keyof FinanceProfile> = {
   exact_expenses: 'monthlySpending',
   exact_balance: 'liquidSavings',
   credit_limit: 'creditCeiling',
+  credit_outstanding: 'creditOutstanding',
   loan_emi: 'monthlyDebt',
   deductions: 'deductions',
   loan_amount: 'loanAmount',
@@ -35,13 +36,17 @@ export function decide(
   projectedEntropyBits = Number.POSITIVE_INFINITY,
 ): PolicyResult {
   const timestamp = new Date().toISOString()
-  const fieldsUsed = operation.requiredFields
+  const optionalUsed = (operation.optionalFields ?? []).filter((field) => {
+    const property = profileFields[field]
+    return property !== undefined && profile[property] !== undefined && profile[property] !== ''
+  })
+  const fieldsUsed = [...operation.requiredFields, ...optionalUsed]
   const blocked = (reason: string, blockedFields: string[] = fieldsUsed): PolicyResult => ({
     decision: 'BLOCKED', reason, fieldsUsed, fieldsToTransmit: [], blockedFields, computedLocally: [], timestamp,
   })
 
   try {
-    const missing = fieldsUsed.filter((field) => {
+    const missing = operation.requiredFields.filter((field) => {
       const property = profileFields[field]
       return property === undefined || profile[property] === undefined || profile[property] === ''
     })
