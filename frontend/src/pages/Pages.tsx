@@ -99,7 +99,7 @@ function Home() {
     <div className="page-stack">
       <Card className="hero-card">
         <div className="hero-glow" />
-        <div className="hero-mark"><span className="brand-shield brand-shield-large"><i /></span></div>
+        <div className="hero-mark"><img src="/shield-logo.svg" alt="" /></div>
         <div className="hero-content">
           <h2>YDU-<span>Shield</span></h2>
           <h3>Your Data yours <em>— with our Shield.</em></h3>

@@ -47,12 +47,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .brand-lockup strong { display: block; color: white; font-size: 17px; font-weight: 750; letter-spacing: -.5px; }
 .brand-lockup strong em { color: var(--cyan); font-style: normal; }
 .brand-lockup small { display: block; margin-top: 4px; color: #a7b3c5; font-size: 10px; white-space: nowrap; }
-.brand-shield { position: relative; display: grid; width: 39px; height: 39px; flex: 0 0 auto; place-items: center; border: 1px solid rgba(34, 211, 238, .52); border-radius: 12px; background: linear-gradient(145deg, rgba(6, 182, 212, .17), rgba(15, 23, 42, .9)); box-shadow: 0 0 22px rgba(6, 182, 212, .18), inset 0 1px rgba(255,255,255,.06); }
-.brand-shield::before { width: 20px; height: 22px; content: ""; border: 1.7px solid #67e8f9; border-radius: 7px 7px 10px 10px; clip-path: polygon(0 0,100% 0,100% 65%,50% 100%,0 65%); }
-.brand-shield i { position: absolute; width: 4px; height: 4px; border-radius: 50%; background: #a5f3fc; box-shadow: 0 0 8px #22d3ee; }
-.brand-shield-large { width: 74px; height: 74px; border-radius: 20px; }
-.brand-shield-large::before { width: 37px; height: 41px; border-width: 2px; }
-.brand-shield-large i { width: 6px; height: 6px; }
+.brand-emblem { display: grid; width: 44px; height: 44px; flex: 0 0 auto; place-items: center; padding: 5px; border: 1px solid rgba(34, 211, 238, .25); border-radius: 12px; background: rgba(15, 23, 42, .9); box-shadow: 0 0 20px rgba(6, 182, 212, .2); }
+.brand-emblem img { display: block; width: 32px; height: 35px; }
 .rail-caption { margin: 0 12px 8px; color: #64748b; font: 10px var(--mono); letter-spacing: 1.4px; text-transform: uppercase; }
 .rail-nav { display: grid; flex: 1; align-content: start; gap: 20px; overflow-y: auto; padding: 14px; }
 .nav-group { display: grid; gap: 4px; }
@@ -122,9 +118,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .hero-glow { position: absolute; top: -90px; right: 12%; width: 290px; height: 290px; border-radius: 50%; background: rgba(6,182,212,.11); filter: blur(70px); pointer-events: none; }
 .hero-mark, .hero-content { position: relative; z-index: 1; }
 .hero-mark { display: grid; width: 98px; height: 98px; flex: 0 0 98px; place-items: center; border: 1px solid rgba(34,211,238,.35); border-radius: 20px; background: rgba(2,8,23,.9); box-shadow: 0 0 40px -8px rgba(6,182,212,.55); }
+.hero-mark img { display: block; width: 64px; height: 70px; }
 .hero-content { flex: 1; min-width: 0; }
-.brand-shield-large { width: 64px; height: 64px; border-radius: 16px; }
-.brand-shield-large::before { width: 34px; height: 38px; border-width: 2px; }
 .hero-content h2 { margin: 0; color: #fff; font-size: 30px; font-weight: 700; letter-spacing: -1.2px; text-shadow: 0 0 24px rgba(6,182,212,.45); }
 .hero-content h2 span { color: transparent; background-image: linear-gradient(90deg,#67e8f9,#22d3ee,#38bdf8); background-clip: text; -webkit-background-clip: text; }
 .hero-content h3 { margin: 6px 0 12px; color: #e2e8f0; font-size: 16px; font-weight: 500; }

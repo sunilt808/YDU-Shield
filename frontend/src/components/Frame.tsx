@@ -37,7 +37,7 @@ export function Frame({ screen, profile, online, eventCount, children }: Props) 
       <aside className={`side-rail ${menuOpen ? 'side-rail-open' : ''}`}>
         <div className="brand-header">
           <a className="brand-lockup" href="#home" aria-label="YDU-Shield Home">
-            <span className="brand-shield" aria-hidden="true"><i /></span>
+            <span className="brand-emblem"><img src="/shield-logo.svg" alt="" /></span>
             <span><strong>YDU-<em>Shield</em></strong><small>Your Data yours — with our Shield</small></span>
           </a>
           {menuOpen && <button className="mobile-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation">×</button>}
