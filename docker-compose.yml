@@ -1,0 +1,9 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      ENV: development
+      COHORT_SEED: "20261201"
