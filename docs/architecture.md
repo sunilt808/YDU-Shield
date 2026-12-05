@@ -5,7 +5,7 @@ YDU-Shield is a browser-first application: the UI and policy engine live in Reac
 ## Request path
 
 1. The UI collects profile values into application memory and asynchronously persists them in the encrypted IndexedDB vault (`AES-GCM-256` v2 envelope with AAD).
-2. The policy decision point checks required fields, consent (`Strict Local-Only`), connectivity, operation mode, and the remaining QIF min-entropy budget estimate.
+2. The policy decision point checks required fields, consent (`Strict Local-Only`), connectivity, operation mode, and, for truthful vectors only, the repeated-query lock.
 3. Local operations execute in the isolated Web Worker without network access.
 4. Cohort operations derive a five-field vector (`CohortVector`), optionally apply client-side $k$-ary randomized response when $\varepsilon$-LDP is enabled, validate the exact schema in the egress gate, serialize the request once, and `POST` it through the same-origin API path while tracking measured session egress bytes and blocked attempts.
 5. In production, the service worker enforces the request shape before forwarding it (returning HTTP `403` on prohibited or malformed payloads). The API validates the same contract independently (`extra="forbid"`).
@@ -22,7 +22,10 @@ YDU-Shield is a browser-first application: the UI and policy engine live in Reac
 - `frontend/src/core/ledger.ts`: value-free SHA-256 hash chain, incremental Merkle roots, and non-extractable HMAC-SHA-256 signatures.
 - `frontend/src/worker/`: local financial calculations (`monthly_budget`, `savings_rate`, `dti_calculation`, `tax_estimate`, `utilization_check`) without DOM or network APIs.
 - `frontend/src/storage/`: encrypted profile vault, offline queue with retry backoff, and non-extractable WebCrypto key store.
-- `frontend/public/sw.js`: offline shell cache and same-origin `POST` firewall.
+- `frontend/public/sw.js`: offline shell cache and default-deny firewall (four `POST` routes, two `GET` API routes, no query strings; bodies are re-serialized).
+- `frontend/src/core/attacks.ts` & `components/BreakShield.tsx`: live attacks with a made-up secret.
+- `frontend/src/core/attacker.ts` & `components/AttackerView.tsx`: exact best-guesser LDP disclosure model and sampler check.
+- `frontend/src/core/receipt.ts`: per-operation privacy receipt.
 - `backend/app.py` & `backend/ldp.py`: seeded synthetic population (`50,000` records), cohort k-anonymity generalization (including `unknown` credit-tier generalization), bounded rate limiting, and clipped/renormalized LDP marginal estimation.
 
 The API does not receive identity fields or exact financial values. The five-field vector remains potentially identifying in combination with other information; coarsening is data minimization, not anonymity. SimplePIR/WASM and full RFC 9458 OHTTP remain deferred V2 work and are not represented as active protections.

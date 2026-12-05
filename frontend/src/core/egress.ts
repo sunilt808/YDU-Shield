@@ -73,6 +73,25 @@ export class RetryableRequestError extends Error {
   }
 }
 
+/**
+ * In a production build, refuse to send unless a service worker controls this page.
+ * First visits and hard reloads are uncontrolled, so the firewall would not see the request.
+ */
+export function isFirewallReady(
+  production: boolean = import.meta.env?.PROD ?? false,
+  container: { controller: unknown } | undefined = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker,
+): boolean {
+  return !production || Boolean(container?.controller)
+}
+
+export const FIREWALL_NOT_READY = 'Service-worker firewall is not controlling this page yet, so nothing was sent. Reload the page and try again.'
+
+function assertFirewallReady(): void {
+  if (isFirewallReady()) return
+  recordBlockedRawAttempt()
+  throw new EgressDenied(['service_worker'], FIREWALL_NOT_READY)
+}
+
 export function resolveApiUrl(path: string): string {
   if (!Object.values(operationEndpoints).includes(path) && path !== LDP_AGGREGATE_ENDPOINT && path !== '/api/v1/health' && path !== '/api/v1/insights/public-benchmarks') {
     throw new EgressDenied(['endpoint'], 'Only allowlisted YDU-Shield API paths are permitted.')
@@ -88,7 +107,7 @@ export function validateEgress(value: unknown): asserts value is MinimizedReques
   const expectedRoot = ['operation_id', 'schema_version', 'request_id', 'derived_inputs']
   const extraRoot = Object.keys(payload).filter((key) => !expectedRoot.includes(key))
   if (extraRoot.length) throw new EgressDenied(extraRoot, 'Unexpected request fields refused.')
-  if (typeof payload.operation_id !== 'string' || !operationEndpoints[payload.operation_id]) {
+  if (typeof payload.operation_id !== 'string' || !Object.hasOwn(operationEndpoints, payload.operation_id)) {
     throw new EgressDenied(['operation_id'], 'Unsupported cohort operation.')
   }
   if (payload.schema_version !== '1.0' || typeof payload.request_id !== 'string' ||
@@ -217,6 +236,7 @@ export async function postMinimized<T>(
     recordBlockedRawAttempt()
     throw new EgressDenied(['operation_id'], 'Operation and endpoint do not match.')
   }
+  assertFirewallReady()
   const body = JSON.stringify(payload)
   const byteLength = new TextEncoder().encode(body).length
   let response: Response
@@ -259,6 +279,7 @@ export async function postLdpAggregate<T>(payload: unknown, policy: PolicyResult
     if (error instanceof EgressDenied) recordBlockedRawAttempt()
     throw error
   }
+  assertFirewallReady()
   const body = JSON.stringify(payload)
   const byteLength = new TextEncoder().encode(body).length
   const response = await fetch(resolveApiUrl(LDP_AGGREGATE_ENDPOINT), {

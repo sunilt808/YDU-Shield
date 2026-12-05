@@ -5,7 +5,7 @@ import { EMPTY_PROFILE, SAMPLE_PROFILE, type FinanceProfile, type Screen } from 
 import { buildCohortVector, getTransformLog } from './core/minimizer'
 import { decide } from './core/policy'
 import { findOperation } from './core/operations'
-import { postLdpAggregate, postMinimized, resolveApiUrl, validateEgress, validateLdpAggregate, validateLdpAggregateResult, EgressDenied, RetryableRequestError, type LdpAggregateResult, type MinimizedRequest } from './core/egress'
+import { postLdpAggregate, postMinimized, resolveApiUrl, validateEgress, validateLdpAggregate, validateLdpAggregateResult, isFirewallReady, FIREWALL_NOT_READY, EgressDenied, RetryableRequestError, type LdpAggregateResult, type MinimizedRequest } from './core/egress'
 import { initializeLeakageBudget, projectRemainingEntropyBits, recordCohortEmission, resetLeakageBudget } from './core/leakageMeter'
 import { generateSyntheticLdpReports, LDP_RELEASE_EPSILON, randomizeCohortVector } from './core/ldp'
 import { appendLedger, clearLedger as wipeLedger, createLedgerExport, getAllEntries, verifyChain, type LedgerEntry } from './core/ledger'
@@ -164,10 +164,10 @@ export default function App() {
   const [profile, setProfileState] = useState<FinanceProfile>(EMPTY_PROFILE)
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
   const [strictLocalOnly, setStrictLocalOnly] = useState(() => {
-    try { return sessionStorage.getItem('ydu-shield-strict-local') === 'true' } catch { return false }
+    try { return localStorage.getItem('ydu-shield-strict-local') === 'true' } catch { return false }
   })
   const [localLdpEnabled, setLocalLdpEnabled] = useState(() => {
-    try { return sessionStorage.getItem('ydu-shield-local-ldp') === 'true' } catch { return false }
+    try { return localStorage.getItem('ydu-shield-local-ldp') === 'true' } catch { return false }
   })
   const [epsilonSpent, setEpsilonSpent] = useState(0)
   const strictLocalOnlyRef = useRef(strictLocalOnly)
@@ -272,6 +272,20 @@ export default function App() {
     }
   }, [])
 
+  useEffect(() => {
+    const syncChoices = (event: StorageEvent) => {
+      if (event.key === 'ydu-shield-strict-local') {
+        const next = event.newValue === 'true'
+        strictLocalOnlyRef.current = next
+        if (next) remoteRequests.current.forEach((controller) => controller.abort())
+        setStrictLocalOnly(next)
+      }
+      if (event.key === 'ydu-shield-local-ldp') setLocalLdpEnabled(event.newValue === 'true')
+    }
+    window.addEventListener('storage', syncChoices)
+    return () => window.removeEventListener('storage', syncChoices)
+  }, [])
+
   const setProfile = useCallback((next: FinanceProfile) => {
     setProfileState(next)
     void saveProfile(next).then(() => setStorageError(null)).catch((reason: unknown) => {
@@ -314,7 +328,10 @@ export default function App() {
         return null
       }
     }
-    const projected = operation.mode === 'cohort' ? projectRemainingEntropyBits(vector) : Number.POSITIVE_INFINITY
+    // The QIF lock assumes truthful bands. Gating a randomized vector on it would let a user re-draw
+    // for free until one passed, which skews the output and breaks the epsilon bound.
+    const randomized = shouldRandomize || queuedItem?.ldpEpsilon !== undefined
+    const projected = operation.mode === 'cohort' && !randomized ? projectRemainingEntropyBits(vector) : Number.POSITIVE_INFINITY
     let policy = decide(operation, profile, online, strictLocalOnlyRef.current, projected)
     if (operation.mode === 'cohort' &&
         (policy.decision === 'TRANSFORM_AND_SEND' || policy.decision === 'QUEUED') &&
@@ -357,6 +374,8 @@ export default function App() {
         const endpoint = operation.endpoint
         if (!endpoint) throw new Error('No cohort endpoint is configured.')
         const payload: MinimizedRequest = replayPayload ?? { operation_id: opId, schema_version: '1.0', request_id: crypto.randomUUID(), derived_inputs: vector }
+        // Check before charging any budget: nothing can be sent without the firewall.
+        if (!isFirewallReady()) throw new EgressDenied(['service_worker'], FIREWALL_NOT_READY)
         if (shouldRandomize) {
           await reserveLdpBudget(setEpsilonSpent)
           payload.derived_inputs = vector
@@ -372,7 +391,8 @@ export default function App() {
           remoteRequests.current,
           strictLocalOnlyRef.current,
           (signal) => {
-            return recordCohortEmission(vector).catch((reason: unknown) => {
+            const accounted = randomized ? Promise.resolve(0) : recordCohortEmission(vector)
+            return accounted.catch((reason: unknown) => {
               throw new EgressDenied(
                 ['qif_budget'],
                 `Cohort request refused because local QIF accounting could not be persisted: ${reason instanceof Error ? reason.message : String(reason)}`,
@@ -489,7 +509,7 @@ export default function App() {
   }, [execute, loadingId, refreshQueueAndLedger])
 
   const drainQueue = useCallback(async (force = false) => {
-    if (!online || apiReady !== true || draining.current || strictLocalOnlyRef.current) return
+    if (!online || apiReady !== true || draining.current || strictLocalOnlyRef.current || !isFirewallReady()) return
     draining.current = true
     setDrainingQueue(true)
     try {
@@ -666,13 +686,13 @@ export default function App() {
     strictLocalOnlyRef.current = next
     if (next) remoteRequests.current.forEach((controller) => controller.abort())
     setStrictLocalOnly(next)
-    try { sessionStorage.setItem('ydu-shield-strict-local', String(next)) } catch { /* Browser storage is optional. */ }
+    try { localStorage.setItem('ydu-shield-strict-local', String(next)) } catch { /* Browser storage is optional. */ }
   }, [])
 
   const toggleLocalLdp = useCallback(() => {
     const next = !localLdpEnabled
     setLocalLdpEnabled(next)
-    try { sessionStorage.setItem('ydu-shield-local-ldp', String(next)) } catch { /* Browser storage is optional. */ }
+    try { localStorage.setItem('ydu-shield-local-ldp', String(next)) } catch { /* Browser storage is optional. */ }
   }, [localLdpEnabled])
 
   const setProbe = useCallback((field: string, value: string, blocked: boolean, reason: string) => {

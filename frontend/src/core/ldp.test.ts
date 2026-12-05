@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LDP_EPSILON_BUDGET, randomizeCohortVector } from './ldp'
+import { isFirewallReady } from './egress'
 import type { CohortVector } from './minimizer'
 import { getEpsilonSpent, reserveEpsilon, resetEpsilonBudget } from '../storage/epsilonBudget'
 import { EgressDenied, validateLdpAggregate } from './egress'
@@ -92,5 +93,47 @@ describe('local randomized response and epsilon accounting', () => {
     expect(() => validateLdpAggregate(request)).not.toThrow()
     expect(() => validateLdpAggregate({ ...request, exact_income: 85_000 })).toThrow(EgressDenied)
     expect(() => validateLdpAggregate({ ...request, reports: request.reports.slice(0, 49) })).toThrow(EgressDenied)
+  })
+})
+
+describe('mechanism audit', () => {
+  // Drive the sampler with its exact threshold draws and recover each channel probability.
+  it('keeps every field within its share of epsilon', () => {
+    const sizes = { income_band: 4, dti_bucket: 3, credit_tier: 4, city_tier: 3, loan_purpose: 5 }
+    for (const total of [0.5, 1, 2, 4]) {
+      let sum = 0
+      for (const k of Object.values(sizes)) {
+        const perField = total / 5
+        const threshold = Math.floor((Math.exp(perField) / (Math.exp(perField) + k - 1)) * 2 ** 32) - 1
+        const truthful = threshold / 2 ** 32
+        const other = (1 - truthful) / (k - 1)
+        const loss = Math.log(truthful / other)
+        expect(loss <= perField).toBe(true)
+        expect(perField - loss < 1e-6).toBe(true)
+        sum += loss
+      }
+      expect(sum <= total).toBe(true)
+    }
+  })
+
+  it('switches from truthful to alternative exactly at the threshold', () => {
+    const threshold = Math.floor((Math.exp(0.2) / (Math.exp(0.2) + 3)) * 2 ** 32) - 1
+    for (const [draw, truthful] of [[threshold - 1, true], [threshold, false]] as const) {
+      let first = true
+      const spy = vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation((array) => {
+        ;(array as Uint32Array)[0] = first ? draw : 0
+        first = false
+        return array
+      })
+      expect(randomizeCohortVector(vector, 1).income_band === vector.income_band).toBe(truthful)
+      spy.mockRestore()
+    }
+  })
+
+  it('treats an uncontrolled production page as unable to send', () => {
+    expect(isFirewallReady(true, { controller: null })).toBe(false)
+    expect(isFirewallReady(true, undefined)).toBe(false)
+    expect(isFirewallReady(true, { controller: {} })).toBe(true)
+    expect(isFirewallReady(false, undefined)).toBe(true)
   })
 })

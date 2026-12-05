@@ -1,10 +1,12 @@
 # Dependencies and build output
 node_modules/
+.vite/
 dist/
 build/
 coverage/
 target/
 playwright-report/
+blob-report/
 test-results/
 .pytest_cache/
 .coverage

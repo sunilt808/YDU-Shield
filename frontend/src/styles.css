@@ -883,3 +883,18 @@ tbody tr:hover { background: rgba(51, 65, 85, .16); }
   .setting-row > .button-row .button { flex: 1; }
   .ledger-search { max-width: none; width: 100%; }
 }
+
+.forwarded { display: block; max-width: 420px; white-space: normal; word-break: break-all; font-size: 11px; }
+.receipt { display: grid; grid-template-columns: minmax(130px, 220px) 1fr; gap: 8px 16px; margin: 12px 0 0; font-size: 13px; }
+.receipt dt { color: var(--muted); }
+.receipt dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .receipt { grid-template-columns: 1fr; gap: 2px; } .receipt dd { margin-bottom: 8px; } }
+/* Phones: one card per attack so the verdict is never scrolled out of view. */
+@media (max-width: 640px) {
+  .attack-results, .attack-results tbody, .attack-results tr, .attack-results td { display: block; width: 100%; min-width: 0; }
+  .attack-results thead { display: none; }
+  .attack-results tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .attack-results td { padding: 3px 0; border: 0; white-space: normal; }
+  .attack-results td:nth-child(3)::before { content: 'HTTP '; color: var(--muted); }
+}
+.attacker-view .button { margin-top: 8px; }

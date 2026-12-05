@@ -29,6 +29,9 @@ import {
   TrashIcon,
   VaultIcon,
 } from '../components/Icons'
+import { BreakShield } from '../components/BreakShield'
+import { AttackerView } from '../components/AttackerView'
+import { buildReceipt } from '../core/receipt'
 
 export type OperationResult = {
   id: string
@@ -553,20 +556,20 @@ function DataVault({ profile, setProfile, loadSample, clearProfile }: Pick<Pages
 }
 
 function Insights(props: PagesProps) {
-  const { profile, online, strictLocalOnly, lastResult, loadingId, error, runOperation, queue, drainQueue, drainingQueue, clearQueue, runLdpAggregate, apiReady, leakageRevision, resetQifBudget } = props
+  const { profile, online, strictLocalOnly, lastResult, loadingId, error, runOperation, queue, drainQueue, drainingQueue, clearQueue, runLdpAggregate, apiReady, leakageRevision, resetQifBudget, localLdpEnabled } = props
   const [filterMode, setFilterMode] = useState<'all' | 'local' | 'cohort' | 'public'>('all')
   const vector = useMemo(() => buildCohortVector(profile), [profile])
   const leakage = getLeakageSnapshot()
   const predictions = useMemo(() => {
     const projected = projectRemainingEntropyBits(vector)
     return new Map(OPERATIONS.map((operation) => {
-      let policy = decide(operation, profile, online, strictLocalOnly, projected)
+      let policy = decide(operation, profile, online, strictLocalOnly, localLdpEnabled ? Number.POSITIVE_INFINITY : projected)
       if (operation.mode === 'cohort' && apiReady === false && policy.decision === 'TRANSFORM_AND_SEND') {
         policy = { ...policy, decision: 'QUEUED', reason: 'Cohort API health check reports unavailable; only the minimized request will be queued.' }
       }
       return [operation.id, policy]
     }))
-  }, [profile, online, strictLocalOnly, vector, apiReady, leakageRevision, leakage.remainingEntropyBits, leakage.uniqueVectorsEmitted])
+  }, [profile, online, strictLocalOnly, vector, apiReady, localLdpEnabled, leakageRevision, leakage.remainingEntropyBits, leakage.uniqueVectorsEmitted])
 
   const filteredOperations = useMemo(
     () => filterMode === 'all' ? OPERATIONS : OPERATIONS.filter((op) => op.mode === filterMode),
@@ -929,6 +932,13 @@ function Inspector({ lastResult, resetQifBudget }: Pick<PagesProps, 'lastResult'
         </div>
       </div>
 
+      <Card>
+        <h3>Privacy receipt</h3>
+        <dl className="receipt">
+          {buildReceipt(lastResult).flatMap(([term, detail]) => [<dt key={term}>{term}</dt>, <dd key={`${term}-detail`}>{detail}</dd>])}
+        </dl>
+      </Card>
+
       <Card className="decision-card">
         <div className="eyebrow">POLICY DECISION</div>
         <h3>{policy.reason}</h3>
@@ -1008,8 +1018,8 @@ function LeakagePanel({ snapshot, onReset }: { snapshot: ReturnType<typeof getLe
     <Card className="budget-card">
       <div className="card-title-row">
         <div>
-          <h3>QIF Min-Entropy Privacy Budget (H∞)</h3>
-          <p>Persists cumulative information disclosed by shifted cohort queries in this browser.</p>
+          <h3>QIF repeated-query lock (heuristic)</h3>
+          <p>A local model that stops a second, different truthful cohort vector. Not differential privacy or anonymity.</p>
         </div>
         <Button quiet onClick={() => { void onReset() }}>
           <RefreshIcon size={14} /> Reset Budget
@@ -1021,7 +1031,7 @@ function LeakagePanel({ snapshot, onReset }: { snapshot: ReturnType<typeof getLe
       </div>
       <div className="progress"><i style={{ width: `${(snapshot.remainingEntropyBits / snapshot.initialEntropyBits) * 100}%` }} /></div>
       <small>
-        {snapshot.uniqueVectorsEmitted} unique vector{snapshot.uniqueVectorsEmitted === 1 ? '' : 's'} · {snapshot.boundaryTransitions} boundary shifts. Attempts are charged before egress; failures remain charged conservatively, and clearing browser storage resets this local budget.
+        {snapshot.uniqueVectorsEmitted} unique vector{snapshot.uniqueVectorsEmitted === 1 ? '' : 's'} · {snapshot.boundaryTransitions} boundary shifts. Attempts are charged before egress; failures remain charged conservatively, and clearing browser storage resets this local budget. Randomized (LDP) releases are limited by ε instead and are not counted here.
       </small>
     </Card>
   )
@@ -1218,8 +1228,11 @@ function AdversarialSimulator({ setProbe, strictLocalOnly }: Pick<PagesProps, 's
           <h2>Gate G7 — Egress injection resistance</h2>
           <p>Preset and custom tests evaluate locally; they never send their values to the server.</p>
         </div>
-        <Tag tone="green">IN-BROWSER DRY RUN</Tag>
+        <Tag tone="green">DRY RUN + LIVE ATTACKS</Tag>
       </div>
+
+      <BreakShield strictLocalOnly={strictLocalOnly} />
+      <AttackerView />
 
       {prohibited.length > 0 && (
         <div className={`notice ${allBlocked ? 'success-notice' : 'error-notice'}`}>
@@ -1400,7 +1413,7 @@ function Settings(props: PagesProps) {
         />
         <Setting
           title="QIF Emission Accounting"
-          note="Cohort emissions are charged immediately before egress. Failed or uncertain requests remain charged to avoid undercounting a request that may have reached the server. This browser-local budget can be reset by clearing browser storage."
+          note="Truthful cohort vectors are recorded immediately before egress; randomized releases are limited by ε instead. Failed or uncertain requests remain charged to avoid undercounting a request that may have reached the server. This browser-local budget can be reset by clearing browser storage."
         />
         <Setting
           title="Clear Vault Profile Only"
@@ -1449,11 +1462,11 @@ function Settings(props: PagesProps) {
         <div className="grid-two protection-grid">
           <div>
             <b>Egress Gate + Service Worker Firewall</b>
-            <p>Strict five-field allowlist; POST firewall blocks prohibited fields.</p>
+            <p>Only listed routes with the exact five-field schema are allowed; unlisted methods and query strings are refused. Nothing is sent while the page is uncontrolled.</p>
           </div>
           <div>
             <b>Policy Decision Point</b>
-            <p>Fail-closed routing, consent checks, and QIF min-entropy threshold.</p>
+            <p>Fail-closed routing, consent checks, and a repeated-query lock for truthful vectors.</p>
           </div>
           <div>
             <b>Encrypted Vault & HMAC Ledger</b>

@@ -10,12 +10,12 @@
 ## Trust boundaries and controls
 
 - Client-side classification (`classifier.ts`) and policy (`policy.ts`) are fail-closed; all outbound cohort and LDP requests are checked by an exact allowlist (`egress.ts`) that also tracks measured `outboundBytes` and `blockedRawAttempts`.
-- A production service worker (`sw.js`) rejects same-origin API `POST`s with prohibited, missing, extra, or invalid fields (`HTTP 403`). The backend independently enforces Pydantic `extra="forbid"` schemas and redacts submitted values from `422` responses.
+- A production service worker (`sw.js`) rejects, on pages it controls, unlisted methods, routes and query strings, and bodies with prohibited, missing, extra, or invalid fields (`HTTP 403`), then forwards a re-serialized copy. The app does not send cohort or LDP requests from an uncontrolled production page. The backend independently enforces Pydantic `extra="forbid"` schemas and redacts submitted values from `422` responses.
 - Private arithmetic runs in a Web Worker (`computeWorker.ts`); no profile value is part of its network interface.
 - Profile records are AES-GCM-256 encrypted with authenticated context (`PROFILE_AAD`) and a non-extractable key. Ledger entries are SHA-256 hash-chained, HMAC-authenticated, and Merkle-verifiable.
 - CSP (`require-trusted-types-for 'script'`, `trusted-types ydu-shield-service-worker`, `connect-src 'self'`, `font-src 'self'`) restricts scripts, external connections, workers, and Trusted Types policies.
 - Strict Local-Only consent aborts active remote requests (`AbortController`) and blocks queue replay and LDP aggregation.
-- Optional $\varepsilon$-LDP randomized response (`ldp.ts`, `epsilonBudget.ts`) perturbs each cohort field independently before egress and reserves $\varepsilon$ atomically in IndexedDB prior to transmission.
+- Optional $\varepsilon$-LDP randomized response (`ldp.ts`, `epsilonBudget.ts`) perturbs each cohort field independently before egress and reserves $\varepsilon$ atomically in IndexedDB prior to transmission. ε covers randomized releases only: a vector sent with LDP off is not protected, and clearing data resets the budget.
 
 ## Out of scope and residual risks
 

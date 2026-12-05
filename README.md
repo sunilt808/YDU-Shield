@@ -10,8 +10,8 @@ A browser-first personal finance app where **raw financial numbers never leave y
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-06b6d4.svg)](LICENSE)
 [![Backend Tests](https://img.shields.io/badge/backend%20pytest-103%20passed-10b981.svg)](#verification)
-[![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-34%20passed-10b981.svg)](#verification)
-[![Playwright E2E](https://img.shields.io/badge/playwright%20E2E-8%20passed-10b981.svg)](#verification)
+[![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-47%20passed-10b981.svg)](#verification)
+[![Playwright E2E](https://img.shields.io/badge/playwright%20E2E-14%20passed-10b981.svg)](#verification)
 [![Status](https://img.shields.io/badge/status-working%20prototype-f59e0b.svg)](#limitations)
 
 [Quick Demo (3 min)](#-quick-demo-about-3-minutes) · [Architecture](#%EF%B8%8F-architecture) · [Screenshots](#-screenshots) · [Verification](#-verification) · [Limitations](#%EF%B8%8F-limitations)
@@ -29,7 +29,7 @@ Most personal-finance apps ship raw salary, bank balances, EMIs, and identity nu
 | Data Category | Where It Runs & Lives | What Leaves Your Browser |
 | --- | --- | --- |
 | **PAN, Account No., Aadhaar, UPI** | Encrypted local vault (`AES-GCM-256` + AAD) | **Never transmitted** (blocked by Classifier, Gate & `403` SW) |
-| **Exact Income, Expenses, EMI, Savings, Tax** | Network-isolated Web Worker (`computeWorker.ts`) | **Never transmitted** (5 local operations run 100% off-thread) |
+| **Exact Income, Expenses, EMI, Savings, Tax** | Local Web Worker, no network calls (`computeWorker.ts`) | **Never transmitted** (5 local operations run 100% off-thread) |
 | **Cohort Benchmarks, Eligibility & Rates** | Policy Decision Point → 5-Field Minimizer | **Only 5 coarse buckets (`~243 B` JSON)** via same-origin `/api/v1/*` |
 | **Bypassed Raw `POST` Attempts** | Egress Gate + Service Worker + FastAPI (`extra="forbid"`) | **Rejected (`HTTP 403` in SW / redacted `HTTP 422` in API)** |
 
@@ -37,8 +37,8 @@ Most personal-finance apps ship raw salary, bank balances, EMIs, and identity nu
 
 1. **Fail-Closed Classification:** Every field is labeled `PROHIBITED`, `SENSITIVE_RAW`, `DERIVED`, or `PUBLIC`. Unknown fields default to `PROHIBITED`.
 2. **Policy Routing:** A deterministic Policy Decision Point (PDP) picks `LOCAL_ONLY`, `TRANSFORM_AND_SEND`, `REMOTE_SAFE`, `QUEUED`, or `BLOCKED`.
-3. **Isolated Local Math:** Budget, savings rate, DTI, FY2024-25 tax estimate, and credit utilization run inside a Trusted-Types-guarded Web Worker with zero network access.
-4. **Minimized Wire Firewall:** Cohort lookups emit only five categorical bands (`income_band`, `dti_bucket`, `credit_tier`, `city_tier`, `loan_purpose`), enforced by the client gate, a production Service Worker `POST` firewall (`403`), and FastAPI Pydantic schemas (`extra="forbid"`).
+3. **Isolated Local Math:** Budget, savings rate, DTI, FY2024-25 tax estimate, and credit utilization run in a Trusted-Types-guarded Web Worker whose code makes no network requests (with a main-thread fallback).
+4. **Minimized Wire Firewall:** Cohort lookups emit only five categorical bands (`income_band`, `dti_bucket`, `credit_tier`, `city_tier`, `loan_purpose`), enforced by the client gate, a default-deny production Service Worker firewall (`403`), and FastAPI Pydantic schemas (`extra="forbid"`).
 5. **Verifiable Trail:** Every decision is logged value-free in a SHA-256 hash chain with HMAC-SHA-256 signatures and exportable Merkle proofs, alongside measured session egress counters.
 
 Built with explicit consent controls, QIF & $\varepsilon$-LDP privacy budgets, encrypted local storage, offline queuing, and production-build browser security controls (CSP, Trusted Types, security headers).
@@ -100,7 +100,7 @@ Built with explicit consent controls, QIF & $\varepsilon$-LDP privacy budgets, e
 3. In **Data Vault**, click **Load Sample** (or enter: monthly income `85000`, expenses `52000`, account balance `18000`, EMI `12000`, credit limit `60000`, credit outstanding `12000`, deductions `50000`, city tier `metro`, loan purpose `personal`).
 4. Open **Insights** and run **Tax Estimate** or **Credit Utilization** — computes locally in the Web Worker with zero network calls.
 5. Run **Market Benchmark**, then open **Inspector** to inspect the exact `243 B` serialized JSON payload and raw-to-derived mapping (and check **Dashboard** for measured session outbound bytes).
-6. Open **Adversarial Simulator** and click **Fire Live Network Attack** to watch the service-worker firewall block a bypassed `exact_income` `POST` with **HTTP `403`**.
+6. Open **Adversarial Simulator**, click **Attack the firewall** (seven attacks with a made-up secret), then **Fire Live Network Attack** to watch the service-worker firewall block a bypassed `exact_income` `POST` with **HTTP `403`**.
 
 ---
 
@@ -114,11 +114,11 @@ flowchart TB
     PDP["Classifier & Fail-Closed PDP (classifier.ts, policy.ts)"]
     Worker["Isolated Web Worker (computeWorker.ts via Trusted Types)"]
     Min["5-Field Minimizer & Optional ε-LDP (minimizer.ts, ldp.ts)"]
-    Budgets["QIF H∞ & ε-LDP Budgets (leakageMeter.ts, epsilonBudget.ts)"]
+    Budgets["Query lock & ε-LDP budget (leakageMeter.ts, epsilonBudget.ts)"]
     Queue["Offline Queue (IndexedDB, policy re-checked on replay)"]
     Gate["Egress Gate & Counters (egress.ts: outboundBytes, blockedRawAttempts)"]
     Ledger["Audit Ledger (SHA-256 chain + HMAC + Merkle proofs)"]
-    SW["Service Worker POST Firewall (sw.js: 403 on raw or extra fields)"]
+    SW["Service Worker default-deny firewall (sw.js)"]
 
     UI --> Vault
     UI --> PDP
@@ -146,7 +146,7 @@ flowchart TB
   Cohort -->|"Cohort curve / bands (reconstructed locally)"| UI
 ```
 
-Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](docs/api-contract.md) · [data-flow.md](docs/data-flow.md) · [threat-model.md](docs/threat-model.md) · [v2-roadmap.md](docs/v2-roadmap.md)
+Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](docs/api-contract.md) · [data-flow.md](docs/data-flow.md) · [threat-model.md](docs/threat-model.md) · [privacy-audit.md](docs/privacy-audit.md) · [v2-roadmap.md](docs/v2-roadmap.md)
 
 ---
 
@@ -156,7 +156,7 @@ Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](doc
 <summary><strong>1. Local Compute, Vault & Classification</strong></summary>
 
 - Deterministically classifies `PROHIBITED`, `SENSITIVE_RAW`, `DERIVED`, and `PUBLIC` fields; unknown keys fail closed.
-- Runs 5 sensitive operations (`monthly_budget`, `savings_rate`, `dti_calculation`, `tax_estimate`, `utilization_check`) inside a network-isolated Web Worker.
+- Runs 5 sensitive operations (`monthly_budget`, `savings_rate`, `dti_calculation`, `tax_estimate`, `utilization_check`) inside a local Web Worker that makes no network calls.
 - Encrypts the local profile in IndexedDB using `AES-GCM-256` with authenticated additional data and a non-extractable `CryptoKey` (migrating v1 records to v2 on read).
 
 </details>
@@ -174,10 +174,13 @@ Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](doc
 <details open>
 <summary><strong>3. Privacy Accounting, LDP Demo & Browser Hardening</strong></summary>
 
-- **QIF Min-Entropy Budget:** Tracks cumulative interval-intersection min-entropy across shifted cohort queries in IndexedDB (guarded by Web Locks where available). Attempts are charged conservatively before egress; clearing browser storage resets it.
+- **Repeated-query lock (QIF heuristic):** Records truthful cohort vectors in IndexedDB before they are sent and refuses a different one. Randomized releases are limited by ε instead. Clearing browser storage resets it.
+- **Try to break me:** The Adversarial Simulator fires seven real requests carrying a made-up secret and shows what the service worker blocked or forwarded.
+- **What can the server guess?:** An exact best-guesser model of the randomized response (uniform prior), with a live check of the sampler against theory.
+- **Privacy receipt:** The Inspector states where each operation ran, why, what left the device and how the result was built.
 - **Optional $\varepsilon$-LDP & Research Panel:** Supports local $k$-ary randomized response and server-side marginal debiasing (clipped/renormalized to `[0, n]`, flagging `reliable: false` with `null` confidence intervals when `n < 200` or any observed count is `0` or `n`). The panel uses locally generated synthetic reports only.
 - **Tamper-Evident Ledger:** Records value-free entries in a SHA-256 hash chain with non-extractable HMAC-SHA-256 signatures and exportable Merkle inclusion proofs.
-- **Browser Controls:** Enforces same-origin `POST` validation in the production service worker alongside CSP, Trusted Types, and strict response/frame headers.
+- **Browser Controls:** Enforces default-deny same-origin API routing and body re-serialization in the production service worker alongside CSP, Trusted Types, and strict response/frame headers.
 
 </details>
 
@@ -220,8 +223,8 @@ npm run test:e2e
 
 Verified suite counts:
 - **Backend (`pytest`):** 103 passed
-- **Frontend unit (`vitest`):** 34 passed across 8 test files (plus `tsc --noEmit`)
-- **Production browser E2E (`playwright`):** 8 passed
+- **Frontend unit (`vitest`):** 47 passed across 10 test files (plus `tsc --noEmit` and `vite build`)
+- **Production browser E2E (`playwright`):** 14 passed
 
 `npm run test:e2e` builds the production bundle, starts the API and preview servers, then runs the Chromium privacy checks. Install Playwright Chromium once with `npx playwright install chromium` if missing.
 
@@ -237,13 +240,14 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 
 ## 🗺️ Project map
 
-- `docs/` — [architecture.md](docs/architecture.md), [api-contract.md](docs/api-contract.md), [data-flow.md](docs/data-flow.md), [threat-model.md](docs/threat-model.md), [v2-roadmap.md](docs/v2-roadmap.md), and UI captures in `docs/screenshots/`.
-- `frontend/src/core/` — classification, policy, minimization, privacy, finance, egress, LDP, and ledger logic.
+- `docs/` — [architecture.md](docs/architecture.md), [api-contract.md](docs/api-contract.md), [data-flow.md](docs/data-flow.md), [threat-model.md](docs/threat-model.md), [privacy-audit.md](docs/privacy-audit.md), [v2-roadmap.md](docs/v2-roadmap.md), and UI captures in `docs/screenshots/`.
+- `frontend/src/core/` — classification, policy, minimization, privacy, finance, egress, LDP, ledger, adversarial firewall probes (`attacks.ts`), exact LDP attacker model (`attacker.ts`), and privacy receipts (`receipt.ts`).
 - `frontend/src/storage/` — IndexedDB, encryption keys, encrypted profile, epsilon budget, and offline queue.
 - `frontend/src/worker/` — private calculations isolated from the UI thread.
-- `frontend/src/components/` & `frontend/src/pages/` — navigation shell, icons, and application screens.
+- `frontend/src/components/` & `frontend/src/pages/` — navigation shell, icons, live firewall probe (`BreakShield.tsx`), LDP attacker view (`AttackerView.tsx`), and application screens.
 - `backend/` — FastAPI entrypoint (`app.py`), schemas (`schemas.py`), synthetic cohort engine (`cohort.py`), middleware (`middleware.py`), API routes (`routes.py`), LDP marginal estimator (`ldp.py`), and tests (`backend/tests/`).
-- `frontend/e2e/` — production-browser privacy checks.
+- `frontend/e2e/` — production-browser privacy and firewall checks (`privacy.spec.ts`, `ldp.spec.ts`, `firewall.spec.ts`).
+- `.github/workflows/ci.yml` — GitHub Actions CI running backend tests, frontend unit tests, and Playwright E2E.
 - `LICENSE` — MIT License.
 
 ---
@@ -251,11 +255,11 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 ## ⚠️ Limitations
 
 - **Trusted browser boundary:** YDU-Shield cannot protect local profile data if the browser runtime itself is compromised by XSS, malicious extensions, or device malware.
-- **Service-worker scope:** The service worker covers controlled same-origin `fetch` `POST`s only. First load before activation, cross-origin requests, `sendBeacon`, WebSockets, and worker-initiated requests are outside it.
+- **Service-worker scope:** On pages it controls, the worker allows only four same-origin `POST` routes and two `GET` API routes, with no query strings, and forwards a re-serialized copy of the validated body. The production app refuses to send cohort or LDP requests while uncontrolled (first load, hard reload). Code that bypasses the app on an uncontrolled page, cross-origin requests, WebSockets, and static-file `GET` URLs are not covered.
 - **At-rest vault key without passphrase:** The AES-GCM-256 vault key is non-extractable in IndexedDB but has no user passphrase or KDF; it protects data at rest, not against same-origin scripts.
 - **Local HMAC ledger consistency:** The audit ledger's HMAC key resides in the same browser storage, so the hash chain proves internal consistency rather than external immutability.
 - **Illustrative tax calculation:** Tax figures use FY2024-25 new-regime slabs and are illustrative only, not current or personalized tax advice.
-- **Heuristic QIF accounting:** The interval-intersection min-entropy meter is a declared browser-local model, not a formal proof of anonymity or a differential-privacy guarantee. Clearing browser storage resets it.
+- **Heuristic QIF accounting:** In practice this is a repeated-query lock: after one truthful cohort vector, a different one is refused (except where `unknown` credit tier overlaps). It does not apply to randomized releases, which are limited by ε. It is not a formal proof of anonymity or a differential-privacy guarantee. Clearing browser storage resets it.
 - **Synthetic LDP research panel:** The LDP aggregation panel generates synthetic local randomized reports in a single browser; it does not aggregate real users, and the server cannot verify client-side randomization or $\varepsilon$ accounting. At small sample sizes (`n < 200`) or with zero/all observed counts, estimates are noisy, clipped/renormalized to `[0, n]`, and confidence intervals are omitted (`null`).
 - **Process-local backend state:** `request_id` deduplication (1-hour TTL) and IP rate limiting (`20 req/min`, capped at `10,000` clients) are process-local in memory; multi-instance production deployments require shared storage.
 - **Deferred cryptographic work:** SimplePIR/WASM private bucket retrieval and full RFC 9458 OHTTP relays remain deferred V2 work and are not active protections.

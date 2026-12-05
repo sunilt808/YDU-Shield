@@ -1,4 +1,4 @@
-const CACHE = 'ydu-shield-shell-v2.0.0'
+const CACHE = 'ydu-shield-shell-v2.2.0'
 const PROHIBITED = new Set([
   'pan_number', 'aadhaar_number', 'account_number', 'ifsc_code',
   'exact_income', 'exact_expenses', 'exact_balance', 'loan_amount',
@@ -18,6 +18,7 @@ const POST_ENDPOINTS = {
   '/api/v1/insights/rate-percentile': 'rate_percentile',
 }
 const LDP_AGGREGATE_PATH = '/api/v1/ldp/aggregate'
+const GET_ENDPOINTS = new Set(['/api/v1/health', '/api/v1/insights/public-benchmarks'])
 const VECTOR_FIELDS = Object.keys(VECTOR_VALUES)
 const ROOT_FIELDS = new Set(['operation_id', 'schema_version', 'request_id', 'derived_inputs'])
 
@@ -40,6 +41,29 @@ function deny(fields, message) {
     status: 403,
     headers: { 'Content-Type': 'application/json' },
   })
+}
+
+// Send a freshly serialized copy of what was validated, never the caller's bytes or headers.
+// Raw text can hide a value that JSON.parse drops (for example a duplicate key).
+function forward(request, body) {
+  const sent = JSON.stringify(body)
+  return fetch(new Request(request.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: sent,
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    signal: request.signal,
+  // A network failure must stay a network failure so the app can queue and retry it.
+  })).then((response) => {
+    // Tell the page what was actually sent (single cohort lookups only; LDP batches are too large for a header).
+    if (!body.derived_inputs) return response
+    const headers = new Headers(response.headers)
+    headers.set('x-ydu-forwarded', encodeURIComponent(sent))
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+  }).catch(() => Response.error())
 }
 
 async function guardPost(request) {
@@ -66,7 +90,7 @@ async function guardPost(request) {
       })
       const blocked = [...new Set([...forbidden, ...extra, ...(invalid || invalidReports ? ['ldp_aggregate_payload'] : [])])]
       if (blocked.length) return deny(blocked, 'Blocked by YDU-Shield LDP egress firewall.')
-      return fetch(request)
+      return forward(request, body)
     }
     const vector = objectBody ? body.derived_inputs : null
     const objectVector = vector && typeof vector === 'object' && !Array.isArray(vector)
@@ -94,7 +118,7 @@ async function guardPost(request) {
       ...(invalidMetadata ? ['request_metadata'] : []),
     ])]
     if (blocked.length) return deny(blocked, 'Blocked by YDU-Shield service-worker egress firewall.')
-    return fetch(request)
+    return forward(request, body)
   } catch {
     return deny([], 'Blocked by YDU-Shield service-worker firewall: invalid JSON payload.')
   }
@@ -120,16 +144,28 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event
   const url = new URL(request.url)
-  if (url.protocol === 'chrome-extension:' || url.pathname.startsWith('/@') || url.pathname.startsWith('/src/')) return
-  if (url.origin === self.location.origin && request.method === 'POST' && url.pathname.startsWith('/api/')) {
-    event.respondWith(guardPost(request))
+  if (url.protocol === 'chrome-extension:') return
+  const sameOrigin = url.origin === self.location.origin
+  const isApi = url.pathname === '/api' || url.pathname.startsWith('/api/')
+  const isRead = request.method === 'GET' || request.method === 'HEAD'
+
+  // Default deny: the only same-origin writes allowed are bodies POSTed to the four listed routes.
+  if (sameOrigin && !isRead) {
+    const listed = Object.hasOwn(POST_ENDPOINTS, url.pathname) || url.pathname === LDP_AGGREGATE_PATH
+    if (request.method === 'POST' && listed && !url.search) event.respondWith(guardPost(request))
+    else event.respondWith(deny(['route'], 'Blocked by YDU-Shield service-worker egress firewall: method or route is not allowlisted.'))
     return
   }
-  if (request.method !== 'GET') return
-  if (url.pathname.startsWith('/api/')) {
+  if (!isRead) return
+  if (sameOrigin && isApi) {
+    if (request.method !== 'GET' || !GET_ENDPOINTS.has(url.pathname) || url.search) {
+      event.respondWith(deny(['route'], 'Blocked by YDU-Shield service-worker egress firewall: read route or query is not allowlisted.'))
+      return
+    }
     event.respondWith(fetch(request).catch(() => new Response(JSON.stringify({ detail: 'Offline — network unavailable.' }), { status: 503, headers: { 'Content-Type': 'application/json' } })))
     return
   }
+  if (request.method !== 'GET' || url.pathname.startsWith('/@') || url.pathname.startsWith('/src/')) return
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).then((response) => {
       if (response.ok) void caches.open(CACHE).then((cache) => cache.put('/index.html', response.clone()))
