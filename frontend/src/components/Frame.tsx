@@ -35,10 +35,13 @@ export function Frame({ screen, profile, online, eventCount, children }: Props) 
     <div className="app-shell">
       {menuOpen && <button className="mobile-scrim" onClick={() => setMenuOpen(false)} aria-label="Close navigation" />}
       <aside className={`side-rail ${menuOpen ? 'side-rail-open' : ''}`}>
-        <a className="brand-lockup" href="#home" aria-label="YDU-Shield Home">
-          <span className="brand-shield" aria-hidden="true"><i /></span>
-          <span><strong>YDU-<em>Shield</em></strong><small>Your Data yours — with our Shield</small></span>
-        </a>
+        <div className="brand-header">
+          <a className="brand-lockup" href="#home" aria-label="YDU-Shield Home">
+            <span className="brand-shield" aria-hidden="true"><i /></span>
+            <span><strong>YDU-<em>Shield</em></strong><small>Your Data yours — with our Shield</small></span>
+          </a>
+          {menuOpen && <button className="mobile-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation">×</button>}
+        </div>
         <nav className="rail-nav" aria-label="Primary Navigation">
           {(['workspace', 'security'] as const).map((group) => (
             <div className="nav-group" key={group}>
@@ -67,16 +70,18 @@ export function Frame({ screen, profile, online, eventCount, children }: Props) 
       <div className="workspace">
         <header className="topbar">
           <button className="menu-toggle" onClick={() => setMenuOpen(true)} aria-label="Open navigation">☰</button>
-          <div className="crumb"><span>YDU-SHIELD</span><b>/</b><strong>{title}</strong><small>{SCREEN_META[screen].subtitle}</small></div>
+          <div className="crumb">
+            <strong>{title}</strong>
+            <span className="crumb-separator" aria-hidden="true">·</span>
+            <small>{SCREEN_META[screen].subtitle}</small>
+          </div>
           <div className="topbar-right">
-            <span className={`service-state ${online ? '' : 'service-muted'}`}><i />{online ? 'PROTECTED' : 'OFFLINE'}</span>
             <a className="field-count" href="#data-vault">▣ &nbsp;{fields} local fields</a>
+            <span className={`service-state ${online ? '' : 'service-muted'}`}><i />{online ? 'Protected' : 'Offline'}</span>
           </div>
         </header>
-        <main className="page-canvas">
-          <div className="page-heading"><div className="eyebrow">{SCREEN_META[screen].eyebrow}</div><h1>{title}</h1></div>
-          {children}
-          <footer className="page-foot"><span>YDU-SHIELD · YOUR DATA YOURS — WITH OUR SHIELD</span><span>CLIENT VERSION 1.0.0 · API 2.0.0</span></footer>
+        <main className="main-scroll">
+          <div className={`page-canvas page-canvas-${screen}`}>{children}</div>
         </main>
       </div>
     </div>
