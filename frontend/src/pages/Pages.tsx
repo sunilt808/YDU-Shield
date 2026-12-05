@@ -101,7 +101,6 @@ function Home() {
         <div className="hero-glow" />
         <div className="hero-mark"><span className="brand-shield brand-shield-large"><i /></span></div>
         <div className="hero-content">
-          <div className="hero-kicker">ZERO-TRUST PERSONAL FINANCE INTELLIGENCE</div>
           <h2>YDU-<span>Shield</span></h2>
           <h3>Your Data yours <em>— with our Shield.</em></h3>
           <p>Personal finance intelligence without surrendering your raw financial numbers. Exact income, expenses, balances, and identity fields stay strictly inside your browser; population-level computation receives only a coarsened five-field cohort vector.</p>
@@ -111,7 +110,6 @@ function Home() {
             <Button quiet onClick={() => go('adversarial-simulator')}>⚔ &nbsp; G7 Attack Simulator</Button>
           </div>
         </div>
-        <div className="hero-version">RELEASE<br /><b>1.0.0</b></div>
       </Card>
 
       <div className="grid-two">
