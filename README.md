@@ -10,8 +10,8 @@ A browser-first personal finance app where **raw financial numbers never leave y
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-06b6d4.svg)](LICENSE)
 [![Backend Tests](https://img.shields.io/badge/backend%20pytest-115%20passed-10b981.svg)](#verification)
-[![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-58%20passed-10b981.svg)](#verification)
-[![Playwright E2E](https://img.shields.io/badge/playwright%20E2E-14%20passed-10b981.svg)](#verification)
+[![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-59%20passed-10b981.svg)](#verification)
+[![Playwright E2E](https://img.shields.io/badge/playwright%20E2E-15%20passed-10b981.svg)](#verification)
 [![Status](https://img.shields.io/badge/status-working%20prototype-f59e0b.svg)](#limitations)
 
 [Quick Demo (3 min)](#-quick-demo-about-3-minutes) · [Architecture](#%EF%B8%8F-architecture) · [Screenshots](#-screenshots) · [Verification](#-verification) · [Limitations](#%EF%B8%8F-limitations)
@@ -157,7 +157,7 @@ Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](doc
 
 - Deterministically classifies `PROHIBITED`, `SENSITIVE_RAW`, `DERIVED`, and `PUBLIC` fields; unknown keys fail closed.
 - Runs 5 sensitive operations (`monthly_budget`, `savings_rate`, `dti_calculation`, `tax_estimate`, `utilization_check`) inside a local Web Worker that makes no network calls.
-- Encrypts the local profile in IndexedDB using `AES-GCM-256` with authenticated additional data and a non-extractable `CryptoKey` (migrating v1 records to v2 on read).
+- Encrypts the local profile in IndexedDB using `AES-GCM-256` with authenticated additional data and either a non-extractable IndexedDB `CryptoKey` (`v2`, migrating `v1` on read) or an optional memory-only `PBKDF2-SHA-256` passphrase lock (`v3`, deleting the stored IndexedDB vault key).
 
 </details>
 
@@ -223,8 +223,8 @@ npm run test:e2e
 
 Verified suite counts:
 - **Backend (`pytest`):** 115 passed
-- **Frontend unit (`vitest`):** 58 passed across 12 test files (plus `tsc --noEmit` and `vite build`)
-- **Production browser E2E (`playwright`):** 14 passed
+- **Frontend unit (`vitest`):** 59 passed across 12 test files (plus `tsc --noEmit` and `vite build`)
+- **Production browser E2E (`playwright`):** 15 passed
 
 `npm run test:e2e` builds the production bundle, starts the API and preview servers, then runs the Chromium privacy checks. Install Playwright Chromium once with `npx playwright install chromium` if missing.
 
@@ -256,7 +256,7 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 
 - **Trusted browser boundary:** YDU-Shield cannot protect local profile data if the browser runtime itself is compromised by XSS, malicious extensions, or device malware.
 - **Service-worker scope:** On pages it controls, the worker allows only four same-origin `POST` routes and three `GET` API routes, with no query strings, and forwards a re-serialized copy of the validated body. The production app refuses to send cohort or LDP requests while uncontrolled (first load, hard reload). Code that bypasses the app on an uncontrolled page, cross-origin requests, WebSockets, and static-file `GET` URLs are not covered.
-- **At-rest vault key without passphrase:** The AES-GCM-256 vault key is non-extractable in IndexedDB but has no user passphrase or KDF; it protects data at rest, not against same-origin scripts.
+- **At-rest vault key modes:** By default (without a passphrase set), the AES-GCM-256 vault key is non-extractable in IndexedDB, protecting data at rest rather than against same-origin scripts. Enabling the optional `PBKDF2-SHA-256` passphrase lock (`210,000` iterations) removes the stored IndexedDB vault key and retains the derived key only in memory while unlocked.
 - **Local HMAC ledger consistency:** The audit ledger's HMAC key resides in the same browser storage, so the hash chain proves internal consistency rather than external immutability.
 - **Illustrative tax calculation:** Tax figures use FY2024-25 new-regime slabs and are illustrative only, not current or personalized tax advice.
 - **Heuristic QIF accounting:** In practice this is a repeated-query lock: after one truthful cohort vector, a different one is refused (except where `unknown` credit tier overlaps). It does not apply to randomized releases, which are limited by ε. It is not a formal proof of anonymity or a differential-privacy guarantee. Clearing browser storage resets it.

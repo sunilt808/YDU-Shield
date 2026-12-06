@@ -67,7 +67,7 @@ Not run: `npm test` as a whole (ledger, egress, leakage, storage tests and the I
 2. Done: the API rejects query strings (HTTP 400) with tests in `backend/tests/test_hardening.py`.
 3. Done: "Try to break me" screen and privacy receipt.
 4. Done: `App.tsx` listens for `controllerchange` to update worker status and re-drain queued items once controlled.
-5. QIF: replace the bit meter with a plain "distinct vectors sent" counter.
+5. Done: UI budget card replaced arbitrary bit numbers with a plain "distinct truthful vectors sent" lock counter (`Pages.tsx`).
 
 ## 6. Three-minute demo
 1. Load sample, run Tax Estimate: DevTools Network shows no request.

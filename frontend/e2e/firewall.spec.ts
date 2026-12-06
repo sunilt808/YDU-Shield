@@ -117,3 +117,41 @@ test('attacker view measures the real randomizer without any request', async ({ 
   await page.getByRole('button', { name: /Check the real randomizer/ }).click()
   await expect(page.getByText(/theory 28\.9%/)).toBeVisible()
 })
+
+test('passphrase vault lock deletes the IndexedDB key and locks across reloads', async ({ page }) => {
+  await controlled(page)
+  await loadSample(page)
+  await page.getByLabel('New vault passphrase').fill('my-strong-passphrase')
+  await page.getByRole('button', { name: 'Enable Passphrase Lock' }).click()
+  await expect(page.getByText('PASSPHRASE ON')).toBeVisible()
+
+  const storageState = await page.evaluate(async () => {
+    const readOne = (dbName: string, storeName: string, key: string) => new Promise<unknown>((resolve, reject) => {
+      const open = indexedDB.open(dbName, 1)
+      open.onsuccess = () => {
+        const req = open.result.transaction(storeName).objectStore(storeName).get(key)
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error)
+      }
+      open.onerror = () => reject(open.error)
+    })
+    return {
+      idbKey: await readOne('ydu-shield-crypto-keys', 'keys', 'vault-aes-256'),
+      envelope: await readOne('ydu-shield-private-vault', 'encrypted-profile', 'current'),
+    }
+  })
+  expect(storageState.idbKey).toBeUndefined()
+  expect((storageState.envelope as { version: number }).version).toBe(3)
+
+  await page.reload()
+  await page.goto('/#data-vault')
+  await expect(page.getByText('Vault Locked (PBKDF2-SHA-256)')).toBeVisible()
+  await page.getByLabel('Vault passphrase').fill('wrong-passphrase')
+  await page.getByRole('button', { name: 'Unlock Vault' }).click()
+  await expect(page.getByRole('alert')).toContainText('Incorrect passphrase')
+
+  await page.getByLabel('Vault passphrase').fill('my-strong-passphrase')
+  await page.getByRole('button', { name: 'Unlock Vault' }).click()
+  await expect(page.getByText('PASSPHRASE ON')).toBeVisible()
+  await expect(page.getByLabel(/Monthly Income/)).toHaveValue('85000')
+})

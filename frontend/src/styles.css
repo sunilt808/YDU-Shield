@@ -900,3 +900,6 @@ tbody tr:hover { background: rgba(51, 65, 85, .16); }
   .attack-results td:nth-child(3)::before { content: 'HTTP '; color: var(--muted); }
 }
 .attacker-view .button { margin-top: 8px; }
+.vault-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 16px; }
+.vault-fieldset:disabled { opacity: 0.55; }
+.passphrase-card .tag { flex-shrink: 0; }

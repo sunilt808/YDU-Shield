@@ -14,7 +14,7 @@
 
 The cohort request contains `operation_id`, `schema_version`, `request_id`, and exactly five `derived_inputs`: `income_band`, `dti_bucket`, `credit_tier`, `city_tier`, and `loan_purpose`. The Inspector displays the serialized JSON body and its UTF-8 byte length after a successful cohort request, and the Dashboard displays measured session `outboundBytes` and `blockedRawAttempts`.
 
-The browser encrypts profile records using AES-GCM-256 with authenticated additional data (`ydu-shield-private-vault:profile:v2`), migrating v1 envelopes on read. The `CryptoKey` is non-extractable and stored in IndexedDB (`ydu-shield-crypto-keys`); same-origin script execution can still invoke it, so this is not protection against XSS or a compromised browser profile.
+The browser encrypts profile records using AES-GCM-256 with authenticated additional data (`ydu-shield-private-vault:profile:v2` by default, migrating v1 envelopes on read, or `v3` when protected by an optional `PBKDF2-SHA-256` passphrase). Without a passphrase, the `CryptoKey` is non-extractable and stored in IndexedDB (`ydu-shield-crypto-keys`); same-origin script execution can still invoke it, so default mode is not protection against XSS or a compromised browser profile. Enabling a passphrase deletes the stored `vault-aes-256` key from IndexedDB and derives the key strictly in memory while unlocked.
 
 Offline queue entries contain only the minimized request and operation metadata. On reconnect, the app re-validates payloads and checks current consent and policy before transmitting them. Strict Local-Only mode aborts active remote requests and prevents queued replay.
 

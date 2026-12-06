@@ -88,6 +88,12 @@ export type PagesProps = {
   apiReady: boolean | null
   swActive: boolean
   setProbe: (field: string, value: string, blocked: boolean, reason: string) => void
+  vaultPassphraseEnabled: boolean
+  vaultLocked: boolean
+  enablePassphraseLock: (passphrase: string) => Promise<void>
+  unlockVault: (passphrase: string) => Promise<void>
+  lockVault: () => void
+  disablePassphraseLock: () => Promise<void>
 }
 
 const PIPELINE = [
@@ -404,7 +410,8 @@ function Dashboard({ profile, online, results, strictLocalOnly }: Pick<PagesProp
   )
 }
 
-function DataVault({ profile, setProfile, loadSample, clearProfile }: Pick<PagesProps, 'profile' | 'setProfile' | 'loadSample' | 'clearProfile'>) {
+function DataVault(props: Pick<PagesProps, 'profile' | 'setProfile' | 'loadSample' | 'clearProfile' | 'vaultPassphraseEnabled' | 'vaultLocked' | 'enablePassphraseLock' | 'unlockVault' | 'lockVault' | 'disablePassphraseLock'>) {
+  const { profile, setProfile, loadSample, clearProfile, vaultPassphraseEnabled, vaultLocked, enablePassphraseLock, unlockVault, lockVault, disablePassphraseLock } = props
   const [probe, setProbe] = useState('')
   const [value, setValue] = useState('')
   const [notice, setNotice] = useState('')
@@ -447,7 +454,7 @@ function DataVault({ profile, setProfile, loadSample, clearProfile }: Pick<Pages
           <p>Sensitivity tiers are enforced automatically; exact inputs stay in your AES-GCM-256 vault.</p>
         </div>
         <div className="button-row">
-          <Button quiet onClick={() => { loadSample(); showNotice('Sample financial profile loaded locally.') }}>
+          <Button quiet disabled={vaultLocked} onClick={() => { loadSample(); showNotice('Sample financial profile loaded locally.') }}>
             <FlaskIcon size={15} /> Load Sample
           </Button>
           <Button
@@ -461,7 +468,7 @@ function DataVault({ profile, setProfile, loadSample, clearProfile }: Pick<Pages
           >
             <TrashIcon size={15} /> Clear All
           </Button>
-          {filled > 0 && (
+          {filled > 0 && !vaultLocked && (
             <Button onClick={() => go('insights')}>
               Run Insights <ArrowRightIcon size={15} />
             </Button>
@@ -471,6 +478,15 @@ function DataVault({ profile, setProfile, loadSample, clearProfile }: Pick<Pages
 
       {notice && <div className="notice success-notice" role="status"><ShieldCheckIcon size={15} /> {notice}</div>}
 
+      <PassphraseVaultCard
+        vaultPassphraseEnabled={vaultPassphraseEnabled}
+        vaultLocked={vaultLocked}
+        enablePassphraseLock={enablePassphraseLock}
+        unlockVault={unlockVault}
+        lockVault={lockVault}
+        disablePassphraseLock={disablePassphraseLock}
+      />
+
       <Card className="completion-card">
         <div>
           Profile completeness: <b>{filled}</b> / {PROFILE_FIELDS.length} fields populated <span className="muted">({completeness}%)</span>
@@ -478,6 +494,7 @@ function DataVault({ profile, setProfile, loadSample, clearProfile }: Pick<Pages
         <progress className="progress" value={completeness} max={100} aria-label="Profile completeness" />
       </Card>
 
+      <fieldset className="vault-fieldset" disabled={vaultLocked}>
       {groups.map((group) => (
         <Card className={`vault-group vault-${group.type}`} key={group.title}>
           <div>
@@ -522,6 +539,7 @@ function DataVault({ profile, setProfile, loadSample, clearProfile }: Pick<Pages
           </div>
         </Card>
       ))}
+      </fieldset>
 
       <Card>
         <SectionTitle
@@ -1021,20 +1039,20 @@ function LeakagePanel({ snapshot, onReset }: { snapshot: ReturnType<typeof getLe
     <Card className="budget-card">
       <div className="card-title-row">
         <div>
-          <h3>QIF repeated-query lock (heuristic)</h3>
-          <p>A local model that stops a second, different truthful cohort vector. Not differential privacy or anonymity.</p>
+          <h3>Truthful Cohort Lock (QIF heuristic)</h3>
+          <p>Allows one truthful 5-field cohort vector (plus overlapping <code>unknown</code> credit tier) and stops different truthful shifts. Not differential privacy or anonymity.</p>
         </div>
         <Button quiet onClick={() => { void onReset() }}>
-          <RefreshIcon size={14} /> Reset Budget
+          <RefreshIcon size={14} /> Reset Lock
         </Button>
       </div>
       <div className="budget-copy">
-        <span>Remaining <b>{snapshot.remainingEntropyBits} bits</b> / {snapshot.initialEntropyBits} bits</span>
-        <span>Leaked {snapshot.leakedBits} bits · threshold ≥ {snapshot.budgetThresholdBits}</span>
+        <span>Distinct truthful vectors sent: <b>{snapshot.uniqueVectorsEmitted}</b></span>
+        <span>{snapshot.uniqueVectorsEmitted === 0 ? 'Unlocked (1 truthful profile allowed)' : 'Locked to sent vector (disjoint shifts blocked)'}</span>
       </div>
-      <progress className="progress" value={(snapshot.remainingEntropyBits / snapshot.initialEntropyBits) * 100} max={100} aria-label="Remaining min-entropy" />
+      <progress className="progress" value={snapshot.uniqueVectorsEmitted === 0 ? 0 : 100} max={100} aria-label="Truthful cohort lock status" />
       <small>
-        {snapshot.uniqueVectorsEmitted} unique vector{snapshot.uniqueVectorsEmitted === 1 ? '' : 's'} · {snapshot.boundaryTransitions} boundary shifts. Attempts are charged before egress; failures remain charged conservatively, and clearing browser storage resets this local budget. Randomized (LDP) releases are limited by ε instead and are not counted here.
+        Attempts are recorded before egress; failures remain charged conservatively, and clearing browser storage resets this local lock. Randomized (LDP) releases are limited by ε instead and are not counted here.
       </small>
     </Card>
   )
@@ -1345,6 +1363,78 @@ function AdversarialSimulator({ setProbe, strictLocalOnly }: Pick<PagesProps, 's
   )
 }
 
+function PassphraseVaultCard(props: Pick<PagesProps, 'vaultPassphraseEnabled' | 'vaultLocked' | 'enablePassphraseLock' | 'unlockVault' | 'lockVault' | 'disablePassphraseLock'>) {
+  const { vaultPassphraseEnabled, vaultLocked, enablePassphraseLock, unlockVault, lockVault, disablePassphraseLock } = props
+  const [passphrase, setPassphrase] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+
+  const handleUnlock = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setMessage('')
+    try {
+      await unlockVault(passphrase)
+      setPassphrase('')
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : 'Unable to unlock vault.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleEnable = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setMessage('')
+    try {
+      await enablePassphraseLock(passphrase)
+      setPassphrase('')
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : 'Unable to protect vault.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card className="passphrase-card">
+      <div className="card-title-row">
+        <div>
+          <h3>{vaultLocked ? 'Vault Locked (PBKDF2-SHA-256)' : 'Optional Vault Passphrase Lock'}</h3>
+          <p>
+            {vaultLocked
+              ? 'Encrypted in IndexedDB with no stored decryption key. Enter your passphrase to load local fields.'
+              : vaultPassphraseEnabled
+                ? 'Encrypted with PBKDF2-SHA-256 (210k iterations) held in memory only. The IndexedDB vault key was removed.'
+                : 'Default mode uses a non-extractable key in IndexedDB. Set a passphrase (8+ chars) to keep the decryption key out of browser storage.'}
+          </p>
+        </div>
+        <Tag tone={vaultLocked ? 'amber' : vaultPassphraseEnabled ? 'green' : 'cyan'}>
+          {vaultLocked ? 'LOCKED' : vaultPassphraseEnabled ? 'PASSPHRASE ON' : 'BROWSER KEY ONLY'}
+        </Tag>
+      </div>
+      {vaultLocked ? (
+        <form className="probe-fields" onSubmit={(e) => { void handleUnlock(e) }}>
+          <input type="password" aria-label="Vault passphrase" placeholder="Enter passphrase to unlock" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
+          <button type="submit" className="button" disabled={busy}>{busy ? 'Unlocking…' : 'Unlock Vault'}</button>
+        </form>
+      ) : vaultPassphraseEnabled ? (
+        <div className="button-row">
+          <Button quiet onClick={lockVault}>Lock Vault Now</Button>
+          <Button quiet onClick={() => { void disablePassphraseLock().catch((r) => setMessage(r instanceof Error ? r.message : String(r))) }}>Remove Passphrase</Button>
+        </div>
+      ) : (
+        <form className="probe-fields" onSubmit={(e) => { void handleEnable(e) }}>
+          <input type="password" aria-label="New vault passphrase" placeholder="Passphrase (min 8 chars)" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
+          <button type="submit" className="button" disabled={busy}>{busy ? 'Protecting…' : 'Enable Passphrase Lock'}</button>
+        </form>
+      )}
+      {message && <p role="alert">{message}</p>}
+    </Card>
+  )
+}
+
 function Settings(props: PagesProps) {
   const { profile, online, strictLocalOnly, toggleStrictLocalOnly, localLdpEnabled, toggleLocalLdp, epsilonSpent, coverTrafficEnabled, toggleCoverTraffic, decoysSent, queue, entries, chainOk, refreshDiagnostics, clearProfile, clearQueue, clearAll, exportLedger, apiReady, swActive } = props
   const [confirmWipe, setConfirmWipe] = useState(false)
@@ -1371,6 +1461,14 @@ function Settings(props: PagesProps) {
 
       <Card>
         <SectionTitle title="Privacy & Storage Controls" />
+        <PassphraseVaultCard
+          vaultPassphraseEnabled={props.vaultPassphraseEnabled}
+          vaultLocked={props.vaultLocked}
+          enablePassphraseLock={props.enablePassphraseLock}
+          unlockVault={props.unlockVault}
+          lockVault={props.lockVault}
+          disablePassphraseLock={props.disablePassphraseLock}
+        />
         <Setting
           title="Local Data Retention"
           note="Profile values are encrypted with AES-GCM-256 and persisted only in this browser’s IndexedDB."
@@ -1527,7 +1625,7 @@ export function Pages(props: PagesProps) {
   switch (props.screen) {
     case 'home': return <Home />
     case 'dashboard': return <Dashboard profile={props.profile} online={props.online} results={props.results} strictLocalOnly={props.strictLocalOnly} />
-    case 'data-vault': return <DataVault profile={props.profile} setProfile={props.setProfile} loadSample={props.loadSample} clearProfile={props.clearProfile} />
+    case 'data-vault': return <DataVault profile={props.profile} setProfile={props.setProfile} loadSample={props.loadSample} clearProfile={props.clearProfile} vaultPassphraseEnabled={props.vaultPassphraseEnabled} vaultLocked={props.vaultLocked} enablePassphraseLock={props.enablePassphraseLock} unlockVault={props.unlockVault} lockVault={props.lockVault} disablePassphraseLock={props.disablePassphraseLock} />
     case 'insights': return <Insights {...props} />
     case 'inspector': return <Inspector lastResult={props.lastResult} resetQifBudget={props.resetQifBudget} />
     case 'audit-log': return <AuditLog entries={props.entries} chainOk={props.chainOk} clearLedger={props.clearLedger} exportLedger={props.exportLedger} />

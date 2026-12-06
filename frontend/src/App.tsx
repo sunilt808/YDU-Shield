@@ -12,7 +12,7 @@ import { scheduleDecoys } from './core/cover'
 import { commitLdpRelease, planLdpRelease, resetLdpMemo, type LdpReleasePlan } from './storage/ldpMemo'
 import { appendLedger, clearLedger as wipeLedger, createLedgerExport, getAllEntries, verifyChain, type LedgerEntry } from './core/ledger'
 import { clearLedgerHmacKey } from './storage/cryptoKeyStore'
-import { loadProfile, saveProfile, clearProfile as wipeProfile } from './storage/profileStorage'
+import { loadProfile, saveProfile, clearProfile as wipeProfile, enablePassphraseProtection, unlockProfileVault, lockProfileVault, disablePassphraseProtection, hasPassphraseVault, VaultLockedError } from './storage/profileStorage'
 import { clearQueue as wipeQueue, dequeueOperation, enqueueOperation, getQueuedOperations, incrementRetry, markQueueNeedsAttention, updateQueuedOperation, type QueuedOperation } from './storage/offlineQueue'
 import { getEpsilonSpent, resetEpsilonBudget } from './storage/epsilonBudget'
 import { calculateInsight, reconstructRate } from './core/finance'
@@ -190,6 +190,8 @@ export default function App() {
   const [chainOk, setChainOk] = useState<boolean | null>(null)
   const [apiReady, setApiReady] = useState<boolean | null>(null)
   const [swActive, setSwActive] = useState(false)
+  const [vaultPassphraseEnabled, setVaultPassphraseEnabled] = useState(false)
+  const [vaultLocked, setVaultLocked] = useState(false)
   const [leakageRevision, setLeakageRevision] = useState(0)
   const [drainingQueue, setDrainingQueue] = useState(false)
   const draining = useRef(false)
@@ -230,9 +232,24 @@ export default function App() {
 
   useEffect(() => {
     let active = true
-    void loadProfile().then((stored) => { if (stored && active) setProfileState(stored) }).catch((reason: unknown) => {
-      if (active) setStorageError(`Profile vault could not be loaded: ${reason instanceof Error ? reason.message : String(reason)}`)
-    })
+    void loadProfile()
+      .then((stored) => {
+        if (!active) return
+        if (stored) setProfileState(stored)
+        setVaultLocked(false)
+        void hasPassphraseVault().then((protectedByPassphrase) => {
+          if (active) setVaultPassphraseEnabled(protectedByPassphrase)
+        })
+      })
+      .catch((reason: unknown) => {
+        if (!active) return
+        if (reason instanceof VaultLockedError) {
+          setVaultPassphraseEnabled(true)
+          setVaultLocked(true)
+        } else {
+          setStorageError(`Profile vault could not be loaded: ${reason instanceof Error ? reason.message : String(reason)}`)
+        }
+      })
     void getEpsilonSpent().then((spent) => { if (active) setEpsilonSpent(spent) }).catch((reason: unknown) => {
       if (active) setStorageError(`Local privacy accounting could not be loaded: ${reason instanceof Error ? reason.message : String(reason)}`)
     })
@@ -664,6 +681,8 @@ export default function App() {
     try {
       await wipeProfile()
       setProfileState(EMPTY_PROFILE)
+      setVaultLocked(false)
+      setVaultPassphraseEnabled(false)
       setStorageError(null)
       return true
     } catch (reason) {
@@ -676,6 +695,8 @@ export default function App() {
     try {
       await Promise.all([wipeProfile(), wipeLedger(), clearLedgerHmacKey(), wipeQueue(), resetEpsilonBudget(), resetLeakageBudget(), resetLdpMemo()])
       setProfileState(EMPTY_PROFILE)
+      setVaultLocked(false)
+      setVaultPassphraseEnabled(false)
       setResults([])
       setEpsilonSpent(0)
       setLeakageRevision((revision) => revision + 1)
@@ -757,6 +778,36 @@ export default function App() {
     void appendLedger(`adversarial_probe_${field}`, policy, {}, blocked ? 'blocked' : 'completed').then(refreshDiagnostics)
   }, [refreshDiagnostics])
 
+  const enablePassphraseLock = useCallback(async (passphrase: string) => {
+    await enablePassphraseProtection(passphrase, profile)
+    setVaultPassphraseEnabled(true)
+    setVaultLocked(false)
+    setStorageError(null)
+  }, [profile])
+
+  const unlockVault = useCallback(async (passphrase: string) => {
+    const loaded = await unlockProfileVault(passphrase)
+    setProfileState(loaded)
+    setVaultPassphraseEnabled(true)
+    setVaultLocked(false)
+    setStorageError(null)
+  }, [])
+
+  const lockVault = useCallback(() => {
+    lockProfileVault()
+    setProfileState(EMPTY_PROFILE)
+    setResults([])
+    setVaultLocked(true)
+    setStorageError(null)
+  }, [])
+
+  const disablePassphraseLock = useCallback(async () => {
+    await disablePassphraseProtection(profile)
+    setVaultPassphraseEnabled(false)
+    setVaultLocked(false)
+    setStorageError(null)
+  }, [profile])
+
   const pageProps = {
     screen, profile, setProfile,
     loadSample: () => setProfile(SAMPLE_PROFILE),
@@ -769,6 +820,7 @@ export default function App() {
     entries, chainOk, refreshDiagnostics: () => { void refreshDiagnostics() },
     clearLedger: () => { void clearLedger() },
     clearAll: () => { void clearAll() }, exportLedger, apiReady, swActive, setProbe,
+    vaultPassphraseEnabled, vaultLocked, enablePassphraseLock, unlockVault, lockVault, disablePassphraseLock,
   }
 
   return <Frame
