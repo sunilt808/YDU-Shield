@@ -336,3 +336,13 @@ AI tools were used throughout development: GitHub Copilot and Gemini for code ge
 ## Ignore policy
 
 The project `.gitignore` excludes ZIP/archive inputs, archive and review staging folders (`/archive/`, `/SNH26-Review-Report/`, `/temp/`, `audit_screenshots/`), root scratch/changelog files (`/CHANGELOG.md`, `status.txt`, `*.tmp`), environment files, dependency/build output, Python caches, logs, local-history directories, and Playwright reports/results. Structured documentation and screenshots live in `docs/`.
+
+---
+
+<div align="center">
+
+**Thank you for evaluating YDU-Shield!**
+
+*Built for **SNH'26 (`SNH-WD-03: DataShadow Web`)** — computing with sensitive numbers locally, sending only five coarse bands.*
+
+</div>
