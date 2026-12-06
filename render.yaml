@@ -10,6 +10,8 @@ services:
     envVars:
       - key: ENV
         value: production
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
       - key: ALLOWED_ORIGINS
         value: https://ydu-shield.vercel.app
       - key: COHORT_SEED

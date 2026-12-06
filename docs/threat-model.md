@@ -24,6 +24,6 @@
 - The finite-grid min-entropy model (`leakageMeter.ts`) is a query-budget estimate under its documented prior and interval assumptions; it is not differential privacy, a formal anonymity proof, or a substitute for independent analysis. Clearing browser storage resets this local-only budget.
 - For LDP, the server cannot verify client-side randomization or enforce $\varepsilon$ composition across clients; the LDP research panel aggregates locally generated synthetic reports rather than real users. When `n < 200` or any observed count is `0` or `n`, estimates are flagged `reliable: false`, confidence intervals are omitted (`null`), and counts are clipped/renormalized to `[0, n]`.
 - The audit ledger is local to the same browser origin and is not independently witnessed. A compromised origin can tamper with or wipe local IndexedDB state.
-- Rate limiting (`20 req/min`, capped at `10,000` active clients) and `request_id` deduplication (`1` hour TTL) are in-memory and per-process.
+- Rate limiting (`45 req/min`, capped at `10,000` active clients) and `request_id` deduplication (`1` hour TTL) are in-memory and per-process.
 - Cross-origin traffic cannot be intercepted by a service worker. Production uses a same-origin rewrite; setting `VITE_API_URL` to a cross-origin URL bypasses the service-worker firewall and is not recommended.
 - SimplePIR/WASM and full RFC 9458 OHTTP remain deferred V2 work and are not active protections.

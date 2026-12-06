@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 
 RATE_LIMIT_WINDOW_SECONDS = 60.0
-RATE_LIMIT_MAX_REQUESTS = 20
+RATE_LIMIT_MAX_REQUESTS = 45
 MAX_RATE_LIMIT_CLIENTS = 10_000
 
 request_counts: dict[str, list[float]] = {}
@@ -115,7 +115,10 @@ async def privacy_and_rate_limit(request: Request, call_next):
         now = time.monotonic()
         client = client_identity(request)
         if not allow_rate_limited_request(client, now):
-            return JSONResponse({"detail": "Rate limit exceeded. Try again shortly."}, status_code=429, headers={"Retry-After": "60"})
+            limited = JSONResponse({"detail": "Rate limit exceeded. Try again shortly."}, status_code=429, headers={"Retry-After": "60"})
+            for key, value in SECURITY_HEADERS.items():
+                limited.headers.setdefault(key, value)
+            return limited
     started = time.perf_counter()
     response = await call_next(request)
     for key, value in SECURITY_HEADERS.items():

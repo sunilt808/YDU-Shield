@@ -66,7 +66,7 @@ Not run: `npm test` as a whole (ledger, egress, leakage, storage tests and the I
 1. Done: randomized vectors are memoized per (field, true value) under an HMAC key, so repeat runs spend no new ε.
 2. Done: the API rejects query strings (HTTP 400) with tests in `backend/tests/test_hardening.py`.
 3. Done: "Try to break me" screen and privacy receipt.
-4. Re-run queued items when the worker takes control (`controllerchange`).
+4. Done: `App.tsx` listens for `controllerchange` to update worker status and re-drain queued items once controlled.
 5. QIF: replace the bit meter with a plain "distinct vectors sent" counter.
 
 ## 6. Three-minute demo

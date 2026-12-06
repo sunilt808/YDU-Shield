@@ -86,3 +86,14 @@ def test_privacy_policy_matches_live_schema(client):
 def test_policy_rate_limit_reflects_constants(client):
     body = client.get("/api/v1/privacy/policy").json()["result"]
     assert body["rate_limit"]["requests"] == middleware.RATE_LIMIT_MAX_REQUESTS
+
+
+def test_rate_limited_response_carries_security_headers(client, monkeypatch):
+    middleware.request_counts.clear()
+    monkeypatch.setattr(middleware, "allow_rate_limited_request", lambda _client, _now: False)
+    limited = client.get("/api/v1/insights/public-benchmarks")
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "60"
+    assert limited.headers["x-content-type-options"] == "nosniff"
+    assert limited.headers["cache-control"] == "no-store"
+    middleware.request_counts.clear()

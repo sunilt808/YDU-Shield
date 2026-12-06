@@ -9,7 +9,7 @@
 A browser-first personal finance app where **raw financial numbers never leave your device** — the server only ever sees a minimized, banded 5-field *"shadow"* of your profile.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-06b6d4.svg)](LICENSE)
-[![Backend Tests](https://img.shields.io/badge/backend%20pytest-114%20passed-10b981.svg)](#verification)
+[![Backend Tests](https://img.shields.io/badge/backend%20pytest-115%20passed-10b981.svg)](#verification)
 [![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-58%20passed-10b981.svg)](#verification)
 [![Playwright E2E](https://img.shields.io/badge/playwright%20E2E-14%20passed-10b981.svg)](#verification)
 [![Status](https://img.shields.io/badge/status-working%20prototype-f59e0b.svg)](#limitations)
@@ -222,7 +222,7 @@ npm run test:e2e
 ```
 
 Verified suite counts:
-- **Backend (`pytest`):** 114 passed
+- **Backend (`pytest`):** 115 passed
 - **Frontend unit (`vitest`):** 58 passed across 12 test files (plus `tsc --noEmit` and `vite build`)
 - **Production browser E2E (`playwright`):** 14 passed
 
@@ -261,7 +261,7 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 - **Illustrative tax calculation:** Tax figures use FY2024-25 new-regime slabs and are illustrative only, not current or personalized tax advice.
 - **Heuristic QIF accounting:** In practice this is a repeated-query lock: after one truthful cohort vector, a different one is refused (except where `unknown` credit tier overlaps). It does not apply to randomized releases, which are limited by ε. It is not a formal proof of anonymity or a differential-privacy guarantee. Clearing browser storage resets it.
 - **Synthetic LDP research panel:** The LDP aggregation panel generates synthetic local randomized reports in a single browser; it does not aggregate real users, and the server cannot verify client-side randomization or $\varepsilon$ accounting. At small sample sizes (`n < 200`) or with zero/all observed counts, estimates are noisy, clipped/renormalized to `[0, n]`, and confidence intervals are omitted (`null`).
-- **Process-local backend state:** `request_id` deduplication (1-hour TTL) and IP rate limiting (`20 req/min`, capped at `10,000` clients) are process-local in memory; multi-instance production deployments require shared storage.
+- **Process-local backend state:** `request_id` deduplication (1-hour TTL) and IP rate limiting (`45 req/min`, capped at `10,000` clients) are process-local in memory; multi-instance production deployments require shared storage.
 - **Deferred cryptographic work:** SimplePIR/WASM private bucket retrieval and full RFC 9458 OHTTP relays remain deferred V2 work and are not active protections.
 
 ---

@@ -46,4 +46,4 @@ The server applies unbiased $k$-ary randomized-response marginal debiasing (`bac
 
 ## Operational limits
 
-The dataset is illustrative only and does not represent live lender offers or financial advice. Per-IP rate limiting (`20` requests per `60` seconds with a bounded, pruned client map capped at `10,000` entries) and `request_id` deduplication (`1` hour TTL) are process-local in memory; multi-worker deployments require shared persistence and edge-level rate limiting.
+The dataset is illustrative only and does not represent live lender offers or financial advice. Per-IP rate limiting (`45` requests per `60` seconds with a bounded, pruned client map capped at `10,000` entries) and `request_id` deduplication (`1` hour TTL) are process-local in memory; multi-worker deployments require shared persistence and edge-level rate limiting.

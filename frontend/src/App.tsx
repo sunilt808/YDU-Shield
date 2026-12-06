@@ -294,6 +294,15 @@ export default function App() {
         setStrictLocalOnly(next)
       }
       if (event.key === 'ydu-shield-local-ldp') setLocalLdpEnabled(event.newValue === 'true')
+      if (event.key === 'ydu-shield-cover-traffic') {
+        const next = event.newValue === 'true'
+        coverTrafficRef.current = next
+        if (!next) {
+          decoyController.current.abort()
+          decoyController.current = new AbortController()
+        }
+        setCoverTrafficEnabled(next)
+      }
     }
     window.addEventListener('storage', syncChoices)
     return () => window.removeEventListener('storage', syncChoices)
@@ -617,16 +626,23 @@ export default function App() {
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return
     const wakeQueue = () => { if (navigator.onLine) void drainQueue() }
+    const onControl = () => {
+      setSwActive(Boolean(navigator.serviceWorker.controller))
+      void refreshDiagnostics()
+      if (navigator.onLine) void drainQueue(true)
+    }
     const onMessage = (event: MessageEvent<{ type?: string }>) => {
       if (event.data?.type === 'QUEUE_DRAIN') wakeQueue()
     }
     window.addEventListener('ydu-queue-drain', wakeQueue)
+    navigator.serviceWorker.addEventListener('controllerchange', onControl)
     navigator.serviceWorker.addEventListener('message', onMessage)
     return () => {
       window.removeEventListener('ydu-queue-drain', wakeQueue)
+      navigator.serviceWorker.removeEventListener('controllerchange', onControl)
       navigator.serviceWorker.removeEventListener('message', onMessage)
     }
-  }, [drainQueue])
+  }, [drainQueue, refreshDiagnostics])
 
   const exportLedger = useCallback(async () => {
     try {
