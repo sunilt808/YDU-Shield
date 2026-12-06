@@ -290,10 +290,13 @@ export default function App() {
       }
     }
     void checkApi()
+    const onOnline = () => { void checkApi() }
+    window.addEventListener('online', onOnline)
     const interval = window.setInterval(() => { void checkApi() }, 15_000)
     return () => {
       active = false
       controller?.abort()
+      window.removeEventListener('online', onOnline)
       window.clearInterval(interval)
     }
   }, [])

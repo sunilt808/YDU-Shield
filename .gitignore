@@ -13,7 +13,6 @@ test-results/
 htmlcov/
 /archive/
 /SNH26-Review-Report/
-/temp/
 
 # Python environments and generated files
 .venv/
@@ -34,15 +33,19 @@ __pycache__/
 .local-history/
 *.log
 
-# Local notes, changelogs, and OS-generated files
+# Local notes, changelogs, temporary files, and OS-generated files
 /CHANGELOG.md
 status.txt
+tmp/
+temp/
+.tmp/
+.temp/
 *.tmp
+*.temp
+*.bak
+*.swp
+*.swo
 .DS_Store
 Thumbs.db
 
 audit_screenshots/
-
-# Local scratch reports (QA / engineering-review drafts)
-/temp/
-/tmp/

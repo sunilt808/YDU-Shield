@@ -65,6 +65,7 @@ export async function loadSample(page: Page): Promise<void> {
   await goTo(page, 'data-vault')
   await page.getByRole('button', { name: /Load Sample/ }).click()
   await expect(page.getByLabel(/Monthly Income/)).toHaveValue(SAMPLE.income)
+  await expect.poll(() => envelopeMeta(page), { timeout: 10_000 }).not.toBeNull()
 }
 
 export function operationCard(page: Page, label: string): Locator {

@@ -76,7 +76,7 @@ test('an offline cohort request queues and drains exactly once after reconnect',
 
   await page.context().setOffline(false)
   await expect.poll(() => posts.length, { timeout: 20_000 }).toBe(1)
-  await expect(page.locator('.queue-card')).toHaveCount(0)
+  await expect(page.locator('.queue-card')).toHaveCount(0, { timeout: 15_000 })
 
   const vector = (posts[0].payload as { derived_inputs: Record<string, string> }).derived_inputs
   expect(Object.keys(vector).sort()).toEqual(['city_tier', 'credit_tier', 'dti_bucket', 'income_band', 'loan_purpose'])

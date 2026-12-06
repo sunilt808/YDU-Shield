@@ -44,6 +44,7 @@ test('edits persist across reload and the ciphertext never stores raw values', a
   await boot(page)
   await loadSample(page)
 
+  await expect.poll(() => envelopeMeta(page), { timeout: 10_000 }).not.toBeNull()
   const before = await envelopeMeta(page)
   expect(before).not.toBeNull()
 
