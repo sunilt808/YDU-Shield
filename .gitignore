@@ -13,6 +13,7 @@ test-results/
 htmlcov/
 /archive/
 /SNH26-Review-Report/
+/presentation/
 
 # Python environments and generated files
 .venv/
