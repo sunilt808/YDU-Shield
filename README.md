@@ -20,7 +20,7 @@ A browser-first personal finance app where **raw financial numbers never leave y
 
 ---
 
-> **Live Deployment:** [https://ydu-shield.vercel.app/](https://ydu-shield.vercel.app/) (Frontend on Vercel, Backend on Render) — built for the **SNH-WD-03 "DataShadow Web"** challenge with a seeded 50,000-row synthetic cohort. Note: free-tier Render instances sleep after inactivity (~30–50s cold start); reload once after first visit for Service Worker activation. See [Limitations](#%EF%B8%8F-limitations).
+> **Live Deployment:** [https://ydu-shield.vercel.app/](https://ydu-shield.vercel.app/) (Frontend on Vercel, Backend on Render) — built for the **SNH-WD-03 "DataShadow Web"** challenge with a seeded 50,000-row synthetic cohort. A 20-day keep-warm cron (`cron-job.org` 10-min ping + `.github/workflows/keep-warm.yml`, expiring `2026-12-26`) keeps the Render backend responsive; reload once after first visit for Service Worker activation. See [Limitations](#%EF%B8%8F-limitations).
 
 ## Why YDU-Shield?
 
@@ -237,6 +237,7 @@ Verified suite counts:
 
 - **Live Frontend (Vercel):** [https://ydu-shield.vercel.app/](https://ydu-shield.vercel.app/) *(same-origin `/api/*` rewrite, strict CSP, HSTS, `/sw.js` default-deny firewall)*
 - **Live Backend API (Render):** [https://ydu-shield-api.onrender.com/api/v1/health](https://ydu-shield-api.onrender.com/api/v1/health) *(`ENV=production`, `TRUSTED_PROXY_HOPS=1`, `ALLOWED_ORIGINS=https://ydu-shield.vercel.app`, `45 req/min` IP rate limit)*
+- **Keep-Warm Health Cron (20 days):** 10-minute `GET /api/v1/health` ping via [cron-job.org](https://cron-job.org) (paired with [keep-warm.yml](.github/workflows/keep-warm.yml), auto-stopping after `2026-12-26` UTC). `/api/v1/health` is exempt from IP rate limiting and rejects query strings (`HTTP 400`).
 
 The repository includes a Render Blueprint in `render.yaml`, Vercel headers/rewrites in `vercel.json`, static-host fallback headers in `frontend/public/_headers`, and a verification checklist in [ledger-verification.md](docs/ledger-verification.md). Keep `VITE_API_URL` unset in production so all API requests remain same-origin and traverse the Service Worker firewall.
 
@@ -252,6 +253,7 @@ The repository includes a Render Blueprint in `render.yaml`, Vercel headers/rewr
 - `backend/` — FastAPI entrypoint (`app.py`), schemas (`schemas.py`), synthetic cohort engine (`cohort.py`), middleware (`middleware.py`), API routes (`routes.py`), LDP marginal estimator (`ldp.py`), and tests (`backend/tests/`).
 - `frontend/e2e/` — production-browser privacy, firewall, vault, and ledger specs (`9` spec files).
 - `.github/workflows/ci.yml` — GitHub Actions CI running backend tests, frontend unit tests, and Playwright E2E.
+- `.github/workflows/keep-warm.yml` — 20-day scheduled keep-warm cron pinging `/api/v1/health` (stops after `2026-12-26` UTC).
 - `LICENSE` — MIT License.
 
 ---

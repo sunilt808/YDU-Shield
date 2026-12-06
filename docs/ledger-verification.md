@@ -76,3 +76,7 @@ Before making any public deployment live:
    - Ensure **`DISABLE_RATE_LIMIT` is unset** in production (`45 req/min` IP rate limiting active).
 3. **Same-Origin Routing:**
    - Leave `VITE_API_URL` **unset** in production builds so requests go to same-origin `/api/v1/*` via Vercel's rewrite and pass through the Service Worker firewall.
+4. **Keep-Warm Health Cron (20-Day Window):**
+   - Point a `GET` cronjob (such as [cron-job.org](https://cron-job.org) every `10` minutes, `30s` timeout) at `https://ydu-shield-api.onrender.com/api/v1/health` with **no query parameters**.
+   - `/api/v1/health` is exempt from IP rate limiting so periodic health pings never count toward `45 req/min` user quotas.
+   - Paired with [keep-warm.yml](../.github/workflows/keep-warm.yml) (which auto-disables after `2026-12-26` UTC); note Render free instances share a `750h/month` account-wide free pool (`20 days × 24h = 480h`), so unused Render free services should remain paused.
