@@ -107,43 +107,46 @@ Built with explicit consent controls, QIF & $\varepsilon$-LDP privacy budgets, e
 ## 🏗️ Architecture
 
 ```mermaid
-flowchart TB
-  subgraph Browser["Browser Origin (Raw Data Stays Here)"]
-    UI["React UI & Data Vault (Pages.tsx, App.tsx)"]
-    Vault["Encrypted Vault (AES-GCM-256 + AAD, IndexedDB)"]
-    PDP["Classifier & Fail-Closed PDP (classifier.ts, policy.ts)"]
-    Worker["Isolated Web Worker (computeWorker.ts via Trusted Types)"]
-    Min["5-Field Minimizer & Optional ε-LDP (minimizer.ts, ldp.ts)"]
-    Budgets["Query lock & ε-LDP budget (leakageMeter.ts, epsilonBudget.ts)"]
-    Queue["Offline Queue (IndexedDB, policy re-checked on replay)"]
-    Gate["Egress Gate & Counters (egress.ts: outboundBytes, blockedRawAttempts)"]
-    Ledger["Audit Ledger (SHA-256 chain + HMAC + Merkle proofs)"]
-    SW["Service Worker default-deny firewall (sw.js)"]
+flowchart LR
+  subgraph Client["1. Browser Origin (Raw Data Stays Here)"]
+    direction TB
+    UI["React UI & Data Vault\nPages.tsx, App.tsx"]
+    Vault["Encrypted Vault\nAES-GCM-256 + optional PBKDF2"]
+    PDP["Classifier & Fail-Closed PDP\nclassifier.ts, policy.ts"]
+    Worker["Web Worker Math\ncomputeWorker.ts (5 local ops)"]
+    Queue["Offline Queue\nJittered backoff + SW auto-drain"]
+    Min["5-Field Minimizer & ε-LDP\nKeyed memo + Cover Traffic"]
+    Ledger["Audit Ledger & Budgets\nSHA-256, HMAC, Merkle, ε/QIF"]
 
     UI --> Vault
     UI --> PDP
     PDP -->|"LOCAL_ONLY"| Worker
+    PDP -->|"QUEUED"| Queue
+    Queue -->|"Reconnect / controllerchange"| PDP
     PDP -->|"TRANSFORM_AND_SEND"| Min
-    PDP -->|"QUEUED (offline)"| Queue
-    Queue -->|"Reconnect"| PDP
-    Min --> Budgets
-    Min --> Gate
-    Gate -->|"Validated JSON (~243 B)"| SW
     PDP --> Ledger
-    Gate --> Ledger
   end
 
-  subgraph Server["FastAPI Backend (No Raw Profile or PII)"]
-    API["Pydantic extra='forbid' + Rate Limit + Request ID Dedup (schemas.py, middleware.py, routes.py)"]
-    Cohort["Synthetic Cohort Engine (50,000 rows, k-anonymity fallback — cohort.py)"]
-    LDP["LDP Marginal Estimator (clipped [0, n], reliable gating — ldp.py)"]
+  subgraph Boundary["2. Wire Firewall"]
+    direction TB
+    Gate["Egress Gate (egress.ts)\nAllowlist + SW-ready guard"]
+    SW["Service Worker (sw.js)\nDefault-deny + JSON re-serialize"]
+    Gate -->|"Validated JSON (~243 B)"| SW
+  end
 
+  subgraph Server["3. FastAPI Backend (No PII)"]
+    direction TB
+    API["Middleware & Routes\nQuery 400 + Pydantic + 45/min"]
+    Cohort["Synthetic Cohort Engine\n50k rows, k-anonymity"]
+    LDP["LDP Marginal Estimator\nClipped + reliable gating"]
     API --> Cohort
     API --> LDP
   end
 
-  SW -->|"Same-origin /api/v1/* POST"| API
-  Cohort -->|"Cohort curve / bands (reconstructed locally)"| UI
+  Min --> Gate
+  Gate --> Ledger
+  SW -->|"Same-origin /api/v1/*"| API
+  Cohort -.->|"Cohort bands (local reconstruct)"| UI
 ```
 
 Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](docs/api-contract.md) · [data-flow.md](docs/data-flow.md) · [threat-model.md](docs/threat-model.md) · [privacy-audit.md](docs/privacy-audit.md) · [ledger-verification.md](docs/ledger-verification.md) · [v2-roadmap.md](docs/v2-roadmap.md)
@@ -157,7 +160,7 @@ Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](doc
 
 - Deterministically classifies `PROHIBITED`, `SENSITIVE_RAW`, `DERIVED`, and `PUBLIC` fields; unknown keys fail closed.
 - Runs 5 sensitive operations (`monthly_budget`, `savings_rate`, `dti_calculation`, `tax_estimate`, `utilization_check`) inside a local Web Worker that makes no network calls.
-- Encrypts the local profile in IndexedDB using `AES-GCM-256` with authenticated additional data and either a non-extractable IndexedDB `CryptoKey` (`v2`, migrating `v1` on read) or an optional memory-only `PBKDF2-SHA-256` passphrase lock (`v3`, deleting the stored IndexedDB vault key).
+- Encrypts the local profile in IndexedDB using `AES-GCM-256` with authenticated additional data and either a non-extractable IndexedDB `CryptoKey` (`v2`, migrating `v1` on read) or an optional memory-only `PBKDF2-SHA-256` passphrase lock (`v3`, `210,000` iterations, deleting the stored IndexedDB vault key).
 
 </details>
 
@@ -167,20 +170,20 @@ Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](doc
 - Sends only a validated five-field `CohortVector` (`income_band`, `dti_bucket`, `credit_tier`, `city_tier`, `loan_purpose`) to the synthetic-cohort API; raw values and identifiers are forbidden by both client and Pydantic schemas.
 - Represents missing credit utilization as `unknown` (never inferred from savings) and generalizes across credit tiers in the backend cohort engine rather than silently falling back to the full population.
 - Reconstructs personalized rates locally from cohort curve parameters and renders the exact serialized request body, byte count, and raw-to-derived transformation in the **Inspector**, plus measured session `outboundBytes` and `blockedRawAttempts` on the **Dashboard**.
-- Queues minimized cohort requests while offline or on transient failures, re-checking consent and policy before replay with capped backoff.
+- Queues minimized cohort requests while offline or on transient failures, re-checking consent and policy before replay with capped, `±20%` jittered backoff and automatic queue drain on Service Worker `controllerchange`.
 
 </details>
 
 <details open>
 <summary><strong>3. Privacy Accounting, LDP Demo & Browser Hardening</strong></summary>
 
-- **Repeated-query lock (QIF heuristic):** Records truthful cohort vectors in IndexedDB before they are sent and refuses a different one. Randomized releases are limited by ε instead. Clearing browser storage resets it.
-- **Try to break me:** The Adversarial Simulator fires seven real requests carrying a made-up secret and shows what the service worker blocked or forwarded.
-- **What can the server guess?:** An exact best-guesser model of the randomized response (uniform prior), with a live check of the sampler against theory.
+- **Truthful-vector lock (QIF heuristic):** Records truthful cohort vectors in IndexedDB before they are sent, displays plain distinct-vector lock status, and refuses a disjoint truthful shift. Randomized releases are limited by $\varepsilon$ instead. Clearing browser storage resets it.
+- **Try to break me & G7 Simulator:** Fires preset/custom schema probes (`ALLOWED` for safe `city_tier`, `PASS` for blocked raw/prohibited fields) plus seven real HTTP attacks carrying a made-up secret (`BreakShield`) to verify Service Worker `403` blocking and re-serialization.
+- **What can the server guess?:** An exact best-guesser model of the randomized response (uniform prior), with a live 20,000-run check of the sampler against theory.
 - **Privacy receipt:** The Inspector states where each operation ran, why, what left the device and how the result was built.
-- **Optional $\varepsilon$-LDP & Research Panel:** Supports local $k$-ary randomized response and server-side marginal debiasing (clipped/renormalized to `[0, n]`, flagging `reliable: false` with `null` confidence intervals when `n < 200` or any observed count is `0` or `n`). The panel uses locally generated synthetic reports only.
-- **Tamper-Evident Ledger:** Records value-free entries in a SHA-256 hash chain with non-extractable HMAC-SHA-256 signatures and exportable Merkle inclusion proofs.
-- **Browser Controls:** Enforces default-deny same-origin API routing and body re-serialization in the production service worker alongside CSP, Trusted Types, and strict response/frame headers.
+- **Memoized $\varepsilon$-LDP, Cover Traffic & Research Panel:** Supports local $k$-ary randomized response memoized per `(field, value)` under a keyed HMAC in IndexedDB (`storage/ldpMemo.ts` — repeat clicks cost `0 ε` and stop majority-vote averaging across tabs), opt-in decoy Cover Traffic (`core/cover.ts`, `0 ε` / `0 QIF`), and server-side marginal debiasing (`n < 200` / boundary gating, clipped/renormalized to `[0, n]`).
+- **Tamper-Evident Ledger:** Records value-free entries in a SHA-256 hash chain with non-extractable HMAC-SHA-256 signatures and exportable `v2` Merkle inclusion proofs (with offline verification steps in [ledger-verification.md](docs/ledger-verification.md)).
+- **Browser & Backend Controls:** Default-deny Service Worker routing (`4` `POST` routes, `3` `GET` API routes, JSON re-serialization), uncontrolled-page blocking, CSP (`style-src 'self'`, `require-trusted-types-for 'script'`), static-host `_headers`, FastAPI `HTTP 400` query-string rejection without echo, `GET /api/v1/privacy/policy`, security response headers, and `TRUSTED_PROXY_HOPS` rate limiting (`45 req/min`).
 
 </details>
 
@@ -234,7 +237,7 @@ Verified suite counts:
 
 **Not deployed at submission time.** Run locally using the steps above.
 
-The repository includes a Render Blueprint in `render.yaml` and Vercel configuration in `vercel.json`. The Vercel rewrite targets `https://ydu-shield-api.onrender.com` as a placeholder; update that destination if you deploy the backend, keep `VITE_API_URL` unset in production so requests remain same-origin and pass through the service-worker firewall, and set `ALLOWED_ORIGINS` to the deployed frontend origin.
+The repository includes a Render Blueprint in `render.yaml` (`ENV=production`, `TRUSTED_PROXY_HOPS=1`), Vercel headers/rewrites in `vercel.json`, static-host fallback headers in `frontend/public/_headers`, and a pre-launch checklist in [ledger-verification.md](docs/ledger-verification.md). The Vercel rewrite targets `https://ydu-shield-api.onrender.com` as a placeholder; update that destination when deploying the backend, keep `VITE_API_URL` unset in production so requests remain same-origin and pass through the service-worker firewall, and set `ALLOWED_ORIGINS` to your deployed frontend origin.
 
 ---
 
@@ -254,30 +257,24 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 
 ## ⚠️ Limitations
 
-- **Trusted browser boundary:** YDU-Shield cannot protect local profile data if the browser runtime itself is compromised by XSS, malicious extensions, or device malware.
-- **Service-worker scope:** On pages it controls, the worker allows only four same-origin `POST` routes and three `GET` API routes, with no query strings, and forwards a re-serialized copy of the validated body. The production app refuses to send cohort or LDP requests while uncontrolled (first load, hard reload). Code that bypasses the app on an uncontrolled page, cross-origin requests, WebSockets, and static-file `GET` URLs are not covered.
-- **At-rest vault key modes:** By default (without a passphrase set), the AES-GCM-256 vault key is non-extractable in IndexedDB, protecting data at rest rather than against same-origin scripts. Enabling the optional `PBKDF2-SHA-256` passphrase lock (`210,000` iterations) removes the stored IndexedDB vault key and retains the derived key only in memory while unlocked.
-- **Local HMAC ledger consistency:** The audit ledger's HMAC key resides in the same browser storage, so the hash chain proves internal consistency rather than external immutability.
-- **Illustrative tax calculation:** Tax figures use FY2024-25 new-regime slabs and are illustrative only, not current or personalized tax advice.
-- **Heuristic QIF accounting:** In practice this is a repeated-query lock: after one truthful cohort vector, a different one is refused (except where `unknown` credit tier overlaps). It does not apply to randomized releases, which are limited by ε. It is not a formal proof of anonymity or a differential-privacy guarantee. Clearing browser storage resets it.
-- **Synthetic LDP research panel:** The LDP aggregation panel generates synthetic local randomized reports in a single browser; it does not aggregate real users, and the server cannot verify client-side randomization or $\varepsilon$ accounting. At small sample sizes (`n < 200`) or with zero/all observed counts, estimates are noisy, clipped/renormalized to `[0, n]`, and confidence intervals are omitted (`null`).
-- **Process-local backend state:** `request_id` deduplication (1-hour TTL) and IP rate limiting (`45 req/min`, capped at `10,000` clients) are process-local in memory; multi-instance production deployments require shared storage.
-- **Deferred cryptographic work:** SimplePIR/WASM private bucket retrieval and full RFC 9458 OHTTP relays remain deferred V2 work and are not active protections.
+- **Trusted browser boundary:** YDU-Shield cannot protect local data if the browser runtime itself is compromised by XSS, malicious extensions, or device malware while the app is open or unlocked.
+- **Service-worker & backend route scope:** On pages it controls, `sw.js` allows only four same-origin `POST` routes and three `GET` API routes with no query strings and re-serializes validated bodies; the production app refuses cohort/LDP/public API sends while uncontrolled (first load / hard reload). Independently, FastAPI rejects query strings on `/api/*` with `HTTP 400`. Code bypassing the app on uncontrolled pages, cross-origin requests, WebSockets, and static-file `GET` URLs remain outside Service Worker interception.
+- **At-rest vault key modes:** Default keyless mode keeps a non-extractable AES-GCM-256 key in IndexedDB (`v2`, convenient for demos, not protected against same-origin scripts). Enabling the optional `PBKDF2-SHA-256` passphrase lock (`v3`, `210,000` iterations) deletes the stored IndexedDB vault key and holds the derived key only in memory while unlocked — after **Lock Vault Now** or a reload, zero decryption key exists in browser storage.
+- **Local HMAC ledger vs. offline Merkle proofs:** The SHA-256 hash chain and exported Merkle inclusion proofs can be independently verified offline from exported JSON ([ledger-verification.md](docs/ledger-verification.md)), while HMAC signing keys remain browser-local (proving internal consistency rather than external notarization).
+- **Illustrative cohort & tax model:** Cohort data (`50,000` seeded rows) and FY2024-25 tax slabs are synthetic/illustrative only; not live lender offers or tax advice.
+- **Heuristic QIF lock vs. memoized $\varepsilon$-LDP:** The QIF truthful-vector lock allows one truthful cohort vector (plus overlapping `unknown` credit tier) and stops disjoint truthful shifts. Randomized LDP releases are excluded from QIF and gated instead by an atomic IndexedDB budget (`ε=1` per new vector, `4.0` max) with HMAC-keyed memoization per `(field, value)`. Clearing browser storage resets both budgets.
+- **Synthetic LDP panel & client trust:** The LDP research panel aggregates locally generated synthetic batches (`n < 200` or boundary counts gate `reliable: false`, `null` CIs); the backend cannot cryptographically attest client-side randomization.
+- **Process-local backend state:** `TRUSTED_PROXY_HOPS` prevents reverse-proxy IP spoofing/collapse, while `request_id` deduplication (1-hour TTL) and IP rate limiting (`45 req/min`, capped at `10,000` clients) live in process memory; multi-worker production scaling requires shared storage.
+- **Network unlinkability (V2 backlog):** Opt-in Cover Traffic blurs timing/volume at `0 ε`, **but** does not mask client IP/network metadata — SimplePIR/WASM and RFC 9458 OHTTP relays remain unbuilt V2 work.
 
 ---
 
-## 📦 Third-party libraries
+## 📦 Tech stack
 
-- **React** — UI component rendering (`frontend/package.json`)
-- **TypeScript** — static type checking (`frontend/package.json`)
-- **Vite** — frontend development server and production bundler (`frontend/package.json`)
-- **Vitest** — unit test runner (`frontend/package.json`)
-- **FastAPI** — backend HTTP API framework (`backend/requirements.txt`)
-- **Uvicorn** — ASGI server for FastAPI (`backend/requirements.txt`)
-- **Pydantic** — strict request schema validation (`extra="forbid"`) (`backend/requirements.txt`)
-- **fast-check** — property-based testing for egress validation (`frontend/package.json`)
-- **fake-indexeddb** — in-memory IndexedDB shim for unit tests (`frontend/package.json`)
-- **Playwright** — headless Chromium E2E privacy and service-worker verification (`frontend/package.json`)
+- **Frontend:** React 18, TypeScript, Vite 6, Web Workers (Trusted Types), IndexedDB, Web Crypto API (`AES-GCM-256`, `PBKDF2-SHA-256`, `HMAC-SHA-256`, `SHA-256`), Service Worker API
+- **Backend:** Python 3.12, FastAPI, Uvicorn, Pydantic v2 (`extra="forbid"`)
+- **Security & Deployment Headers:** Strict CSP (`style-src 'self'`, `require-trusted-types-for 'script'`), HSTS, `X-Frame-Options: DENY`, `vercel.json`, `frontend/public/_headers`, `render.yaml`
+- **Testing & CI:** Pytest, Vitest, fast-check, fake-indexeddb, Playwright (Chromium), GitHub Actions (`.github/workflows/ci.yml`)
 
 ---
 
