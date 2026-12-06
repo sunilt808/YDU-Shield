@@ -10,8 +10,8 @@ A browser-first personal finance app where **raw financial numbers never leave y
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-06b6d4.svg)](LICENSE)
 [![Backend Tests](https://img.shields.io/badge/backend%20pytest-115%20passed-10b981.svg)](#verification)
-[![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-59%20passed-10b981.svg)](#verification)
-[![Playwright E2E](https://img.shields.io/badge/playwright%20E2E-15%20passed-10b981.svg)](#verification)
+[![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-70%20passed-10b981.svg)](#verification)
+[![Playwright E2E](https://img.shields.io/badge/playwright%20E2E-49%20passed-10b981.svg)](#verification)
 [![Status](https://img.shields.io/badge/status-working%20prototype-f59e0b.svg)](#limitations)
 
 [Quick Demo (3 min)](#-quick-demo-about-3-minutes) · [Architecture](#%EF%B8%8F-architecture) · [Screenshots](#-screenshots) · [Verification](#-verification) · [Limitations](#%EF%B8%8F-limitations)
@@ -146,7 +146,7 @@ flowchart TB
   Cohort -->|"Cohort curve / bands (reconstructed locally)"| UI
 ```
 
-Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](docs/api-contract.md) · [data-flow.md](docs/data-flow.md) · [threat-model.md](docs/threat-model.md) · [privacy-audit.md](docs/privacy-audit.md) · [v2-roadmap.md](docs/v2-roadmap.md)
+Deep-dive docs: [architecture.md](docs/architecture.md) · [api-contract.md](docs/api-contract.md) · [data-flow.md](docs/data-flow.md) · [threat-model.md](docs/threat-model.md) · [privacy-audit.md](docs/privacy-audit.md) · [ledger-verification.md](docs/ledger-verification.md) · [v2-roadmap.md](docs/v2-roadmap.md)
 
 ---
 
@@ -223,8 +223,8 @@ npm run test:e2e
 
 Verified suite counts:
 - **Backend (`pytest`):** 115 passed
-- **Frontend unit (`vitest`):** 59 passed across 12 test files (plus `tsc --noEmit` and `vite build`)
-- **Production browser E2E (`playwright`):** 15 passed
+- **Frontend unit (`vitest`):** 70 passed across 16 test files (plus `tsc --noEmit` across `src/` + `e2e/` and `vite build`)
+- **Production browser E2E (`playwright`):** 49 passed across 9 spec files
 
 `npm run test:e2e` builds the production bundle, starts the API and preview servers, then runs the Chromium privacy checks. Install Playwright Chromium once with `npx playwright install chromium` if missing.
 
@@ -240,13 +240,13 @@ The repository includes a Render Blueprint in `render.yaml` and Vercel configura
 
 ## 🗺️ Project map
 
-- `docs/` — [architecture.md](docs/architecture.md), [api-contract.md](docs/api-contract.md), [data-flow.md](docs/data-flow.md), [threat-model.md](docs/threat-model.md), [privacy-audit.md](docs/privacy-audit.md), [v2-roadmap.md](docs/v2-roadmap.md), and UI captures in `docs/screenshots/`.
+- `docs/` — [architecture.md](docs/architecture.md), [api-contract.md](docs/api-contract.md), [data-flow.md](docs/data-flow.md), [threat-model.md](docs/threat-model.md), [privacy-audit.md](docs/privacy-audit.md), [ledger-verification.md](docs/ledger-verification.md), [v2-roadmap.md](docs/v2-roadmap.md), and UI captures in `docs/screenshots/`.
 - `frontend/src/core/` — classification, policy, minimization, privacy, finance, egress, LDP, cover traffic (`cover.ts`), ledger, adversarial firewall probes (`attacks.ts`), exact LDP attacker model (`attacker.ts`), and privacy receipts (`receipt.ts`).
 - `frontend/src/storage/` — IndexedDB, encryption keys, encrypted profile, epsilon budget, keyed LDP memo (`ldpMemo.ts`), and offline queue.
 - `frontend/src/worker/` — private calculations isolated from the UI thread.
 - `frontend/src/components/` & `frontend/src/pages/` — navigation shell, icons, live firewall probe (`BreakShield.tsx`), LDP attacker view (`AttackerView.tsx`), and application screens.
 - `backend/` — FastAPI entrypoint (`app.py`), schemas (`schemas.py`), synthetic cohort engine (`cohort.py`), middleware (`middleware.py`), API routes (`routes.py`), LDP marginal estimator (`ldp.py`), and tests (`backend/tests/`).
-- `frontend/e2e/` — production-browser privacy and firewall checks (`privacy.spec.ts`, `ldp.spec.ts`, `firewall.spec.ts`).
+- `frontend/e2e/` — production-browser privacy, firewall, vault, and ledger specs (`9` spec files).
 - `.github/workflows/ci.yml` — GitHub Actions CI running backend tests, frontend unit tests, and Playwright E2E.
 - `LICENSE` — MIT License.
 
@@ -294,4 +294,4 @@ AI tools were used during development and review, and all code, security control
 
 ## Ignore policy
 
-The project `.gitignore` excludes ZIP/archive inputs, archive and review staging folders (`/archive/`, `/SNH26-Review-Report/`, `audit_screenshots/`), root scratch/changelog files (`/CHANGELOG.md`, `status.txt`, `*.tmp`), environment files, dependency/build output, Python caches, logs, local-history directories, and Playwright reports/results. Structured documentation and screenshots live in `docs/`.
+The project `.gitignore` excludes ZIP/archive inputs, archive and review staging folders (`/archive/`, `/SNH26-Review-Report/`, `/temp/`, `audit_screenshots/`), root scratch/changelog files (`/CHANGELOG.md`, `status.txt`, `*.tmp`), environment files, dependency/build output, Python caches, logs, local-history directories, and Playwright reports/results. Structured documentation and screenshots live in `docs/`.

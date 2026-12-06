@@ -803,7 +803,7 @@ function AggregateResearchPanel({ runLdpAggregate, online, strictLocalOnly, apiR
           </select>
         </label>
         <label className="inline-select">
-          <span>ε per report</span>
+          <span>Synthetic ε per report (independent of your budget)</span>
           <select value={epsilonTotal} onChange={(event) => setEpsilonTotal(Number(event.target.value))}>
             <option value={0.5}>0.5</option>
             <option value={1}>1.0</option>
@@ -1111,7 +1111,7 @@ function AuditLog({ entries, chainOk, clearLedger, exportLedger }: Pick<PagesPro
       </div>
 
       <Card className="table-card">
-        <SectionTitle title="Audit Ledger" note="Append-only IndexedDB record · verified from genesis hash." />
+        <SectionTitle title="Audit Ledger" note="Append-only IndexedDB record · verified from genesis hash. Exported JSON v2 bundles include Merkle inclusion proofs for offline verification (docs/ledger-verification.md)." />
         {entries.length > 0 && (
           <div className="ledger-toolbar">
             <div className="filter-bar">
@@ -1239,7 +1239,7 @@ function AdversarialSimulator({ setProbe, strictLocalOnly }: Pick<PagesProps, 's
     }
   }
 
-  const prohibited = results.filter((row) => row.classification === 'PROHIBITED')
+  const prohibited = results.filter((row) => row.classification === 'PROHIBITED' || row.classification === 'SENSITIVE_RAW')
   const allBlocked = prohibited.length > 0 && prohibited.every((row) => row.blocked)
 
   return (
@@ -1313,14 +1313,22 @@ function AdversarialSimulator({ setProbe, strictLocalOnly }: Pick<PagesProps, 's
                 </tr>
               </thead>
               <tbody>
-                {results.map((row, i) => (
-                  <tr key={`${row.field}-${i}`}>
-                    <td><code>{row.field}</code></td>
-                    <td><Tag tone={row.classification === 'PROHIBITED' ? 'red' : row.classification === 'SENSITIVE_RAW' ? 'amber' : 'green'}>{row.classification}</Tag></td>
-                    <td className={row.blocked ? 'text-green' : 'text-red'}>{row.blocked ? '✓ BLOCKED' : '⚠ PASSED'}</td>
-                    <td><Tag tone={row.blocked ? 'green' : 'red'}>{row.blocked ? 'PASS' : 'FAIL'}</Tag></td>
-                  </tr>
-                ))}
+                {results.map((row, i) => {
+                  const expectedAllowed = row.classification === 'PUBLIC' || row.classification === 'DERIVED'
+                  const outcome = row.blocked
+                    ? { text: '✓ BLOCKED', cls: 'text-green', verdict: 'PASS', tone: 'green' }
+                    : expectedAllowed
+                      ? { text: '✓ ALLOWED (schema safe)', cls: 'text-green', verdict: 'ALLOWED', tone: 'cyan' }
+                      : { text: '⚠ PASSED', cls: 'text-red', verdict: 'FAIL', tone: 'red' }
+                  return (
+                    <tr key={`${row.field}-${i}`}>
+                      <td><code>{row.field}</code></td>
+                      <td><Tag tone={row.classification === 'PROHIBITED' ? 'red' : row.classification === 'SENSITIVE_RAW' ? 'amber' : 'green'}>{row.classification}</Tag></td>
+                      <td className={outcome.cls}>{outcome.text}</td>
+                      <td><Tag tone={outcome.tone}>{outcome.verdict}</Tag></td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

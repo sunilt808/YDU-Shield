@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildAttacks, decoyProblem, judge } from './attacks'
+import { buildAttacks, decoyProblem, judge, runAttacks } from './attacks'
 import { buildReceipt } from './receipt'
 
 describe('break-me attacks', () => {
@@ -21,6 +21,12 @@ describe('break-me attacks', () => {
     expect(judge('s3cret', 403, 'Blocked by YDU-Shield', null)).toBe('blocked')
     expect(judge('s3cret', 200, '', '{"a":"b"}')).toBe('stripped')
     expect(judge('s3cret', 200, '', '{"a":"s3cret"}')).toBe('leaked')
+  })
+
+  it('runs all seven attacks against a custom fetch transport and judges outcomes', async () => {
+    const results = await runAttacks('SECRET-999', async () => new Response(JSON.stringify({ detail: 'Blocked by YDU-Shield service-worker egress firewall.' }), { status: 403 }))
+    expect(results).toHaveLength(7)
+    expect(results.every((row) => row.outcome === 'blocked')).toBe(true)
   })
 })
 

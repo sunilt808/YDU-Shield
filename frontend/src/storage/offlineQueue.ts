@@ -18,6 +18,14 @@ const STORE = 'queue'
 const MAX_RETRIES = 5
 const RETRY_DELAYS_MS = [5_000, 15_000, 60_000]
 
+function jitteredDelay(baseDelayMs: number): number {
+  const unit = typeof crypto !== 'undefined' && crypto.getRandomValues
+    ? crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32
+    : Math.random()
+  // Spread retries within +-20% so reconnecting clients do not herd onto the API together.
+  return Math.round(baseDelayMs * (0.8 + unit * 0.4))
+}
+
 export async function enqueueOperation(item: Omit<QueuedOperation, 'retries'>): Promise<void> {
   await putRecord(DATABASE, STORE, { ...item, retries: 0, status: 'pending' })
 }
@@ -45,7 +53,7 @@ export async function incrementRetry(id: string, lastError?: string): Promise<vo
   if (!item) return
   const retries = item.retries + 1
   const status = retries >= MAX_RETRIES ? 'needs_attention' : 'pending'
-  const delay = RETRY_DELAYS_MS[Math.min(retries - 1, RETRY_DELAYS_MS.length - 1)]
+  const delay = jitteredDelay(RETRY_DELAYS_MS[Math.min(retries - 1, RETRY_DELAYS_MS.length - 1)])
   await putRecord(DATABASE, STORE, {
     ...item,
     retries,

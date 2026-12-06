@@ -13,6 +13,7 @@ test-results/
 htmlcov/
 /archive/
 /SNH26-Review-Report/
+/temp/
 
 # Python environments and generated files
 .venv/
@@ -41,3 +42,7 @@ status.txt
 Thumbs.db
 
 audit_screenshots/
+
+# Local scratch reports (QA / engineering-review drafts)
+/temp/
+/tmp/
