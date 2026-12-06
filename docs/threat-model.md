@@ -20,8 +20,8 @@
 ## Out of scope and residual risks
 
 - An XSS flaw, malicious extension, compromised browser, or device malware can read profile values while the application is open and can invoke same-origin cryptographic keys.
-- The server receives coarse cohort categories, request metadata, timing, and network-layer information. The vector is not claimed to be anonymous.
-- The finite-grid min-entropy model (`leakageMeter.ts`) is a query-budget estimate under its documented prior and interval assumptions; it is not differential privacy, a formal anonymity proof, or a substitute for independent analysis. Clearing browser storage resets this local-only budget.
+- The server receives coarse cohort categories, request metadata, timing, and network-layer information. This is data minimization, not anonymity.
+- The repeated-query lock (`leakageMeter.ts`) is a client-side distinct-vector heuristic; it is not differential privacy, a formal anonymity proof, or a substitute for independent analysis. Clearing browser storage resets this local-only lock.
 - For LDP, the server cannot verify client-side randomization or enforce $\varepsilon$ composition across clients; the LDP research panel aggregates locally generated synthetic reports rather than real users. When `n < 200` or any observed count is `0` or `n`, estimates are flagged `reliable: false`, confidence intervals are omitted (`null`), and counts are clipped/renormalized to `[0, n]`.
 - The audit ledger is local to the same browser origin and is not independently witnessed. A compromised origin can tamper with or wipe local IndexedDB state.
 - Rate limiting (`45 req/min`, capped at `10,000` active clients) and `request_id` deduplication (`1` hour TTL) are in-memory and per-process.

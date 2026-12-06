@@ -17,7 +17,7 @@ YDU-Shield is a browser-first application: the UI and policy engine live in Reac
 - `frontend/src/core/policy.ts`: fail-closed routing (`LOCAL_ONLY`, `TRANSFORM_AND_SEND`, `REMOTE_SAFE`, `QUEUED`, `BLOCKED`).
 - `frontend/src/core/minimizer.ts`: five coarse categories (`income_band`, `dti_bucket`, `credit_tier`, `city_tier`, `loan_purpose`); missing credit utilization maps to `unknown` rather than being inferred from savings.
 - `frontend/src/core/egress.ts`: strict payload allowlist validation, response validation, and session counters (`outboundBytes`, `blockedRawAttempts`).
-- `frontend/src/core/leakageMeter.ts`: persistent IndexedDB interval-intersection min-entropy ($H_\infty$) model on a finite prior grid, guarded by Web Locks where available.
+- `frontend/src/core/leakageMeter.ts`: persistent IndexedDB repeated-query lock (heuristic), guarded by Web Locks where available.
 - `frontend/src/core/ldp.ts`, `frontend/src/storage/ldpMemo.ts`, & `frontend/src/storage/epsilonBudget.ts`: optional client-side $k$-ary randomized response (`crypto.getRandomValues`), HMAC-keyed per-(field, value) memoization, and atomic IndexedDB $\varepsilon$-budget accounting.
 - `frontend/src/core/cover.ts`: opt-in decoy cover traffic for timing/volume noise.
 - `frontend/src/core/ledger.ts`: value-free SHA-256 hash chain, incremental Merkle roots, and non-extractable HMAC-SHA-256 signatures.
@@ -27,6 +27,6 @@ YDU-Shield is a browser-first application: the UI and policy engine live in Reac
 - `frontend/src/core/attacks.ts` & `components/BreakShield.tsx`: live attacks with a made-up secret.
 - `frontend/src/core/attacker.ts` & `components/AttackerView.tsx`: exact best-guesser LDP disclosure model and sampler check.
 - `frontend/src/core/receipt.ts`: per-operation privacy receipt.
-- `backend/app.py`, `middleware.py`, `routes.py`, `cohort.py`, `ldp.py`: seeded synthetic population (`50,000` records), cohort k-anonymity generalization, query-string `HTTP 400` block, proxy-aware rate limiting (`45 req/min`), `/api/v1/privacy/policy`, security response headers, and clipped/renormalized LDP marginal estimation.
+- `backend/app.py`, `middleware.py`, `routes.py`, `cohort.py`, `ldp.py`: seeded synthetic population (`50,000` records), cohort `k >= 50` k-anonymity generalization (`0` raw values stored; server sees only five coarse bands), query-string `HTTP 400` block, proxy-aware rate limiting (`45 req/min`), `/api/v1/privacy/policy`, security response headers, and clipped/renormalized LDP marginal estimation.
 
 The API does not receive identity fields or exact financial values. The five-field vector remains potentially identifying in combination with other information; coarsening is data minimization, not anonymity. SimplePIR/WASM and full RFC 9458 OHTTP remain deferred V2 work and are not represented as active protections.

@@ -50,3 +50,5 @@ temp/
 Thumbs.db
 
 audit_screenshots/
+*.mp4
+*.webm
