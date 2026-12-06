@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 
+import { waitForController } from './helpers'
+
 const report = {
   income_band: '10-20L',
   dti_bucket: 'medium',
@@ -48,10 +50,12 @@ test('production service worker rejects raw fields in an LDP report batch', asyn
 
 test('opt-in local randomized response is applied before the cohort request and accounted', async ({ page }) => {
   await page.goto('/#data-vault')
+  await waitForController(page)
   await page.getByRole('button', { name: /Load Sample/ }).click()
   await page.goto('/#settings')
   await page.getByRole('switch', { name: 'Local epsilon differential privacy' }).click()
   await page.goto('/#insights')
+  await expect(page.locator('.network-link')).not.toContainText('API Offline')
 
   const requestPromise = page.waitForRequest((request) =>
     request.url().endsWith('/api/v1/insights/benchmark') && request.method() === 'POST',
