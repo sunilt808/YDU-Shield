@@ -8,19 +8,19 @@
 
 A browser-first personal finance app where **raw financial numbers never leave your device** — the server only ever sees a minimized, banded 5-field *"shadow"* of your profile.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-06b6d4.svg)](LICENSE)
+[![Live App](https://img.shields.io/badge/live%20demo-Vercel-06b6d4.svg)](https://ydu-shield.vercel.app/)
 [![Backend Tests](https://img.shields.io/badge/backend%20pytest-115%20passed-10b981.svg)](#verification)
 [![Frontend Unit](https://img.shields.io/badge/frontend%20vitest-70%20passed-10b981.svg)](#verification)
 [![Playwright E2E](https://img.shields.io/badge/playwright%20E2E-49%20passed-10b981.svg)](#verification)
-[![Status](https://img.shields.io/badge/status-working%20prototype-f59e0b.svg)](#limitations)
+[![License: MIT](https://img.shields.io/badge/License-MIT-6366f1.svg)](LICENSE)
 
-[Quick Demo (3 min)](#-quick-demo-about-3-minutes) · [Architecture](#%EF%B8%8F-architecture) · [Screenshots](#-screenshots) · [Verification](#-verification) · [Limitations](#%EF%B8%8F-limitations)
+[Live Demo](https://ydu-shield.vercel.app/) · [Quick Local Demo (3 min)](#-quick-demo-about-3-minutes) · [Architecture](#%EF%B8%8F-architecture) · [Screenshots](#-screenshots) · [Verification](#-verification) · [Limitations](#%EF%B8%8F-limitations)
 
 </div>
 
 ---
 
-> **Status:** Working prototype built for the **SNH-WD-03 "DataShadow Web"** challenge with a seeded 50,000-row synthetic cohort. Not production-ready. See [Limitations](#%EF%B8%8F-limitations).
+> **Live Deployment:** [https://ydu-shield.vercel.app/](https://ydu-shield.vercel.app/) (Frontend on Vercel, Backend on Render) — built for the **SNH-WD-03 "DataShadow Web"** challenge with a seeded 50,000-row synthetic cohort. Note: free-tier Render instances sleep after inactivity (~30–50s cold start); reload once after first visit for Service Worker activation. See [Limitations](#%EF%B8%8F-limitations).
 
 ## Why YDU-Shield?
 
@@ -235,9 +235,10 @@ Verified suite counts:
 
 ## 🚀 Deployment
 
-**Not deployed at submission time.** Run locally using the steps above.
+- **Live Frontend (Vercel):** [https://ydu-shield.vercel.app/](https://ydu-shield.vercel.app/) *(same-origin `/api/*` rewrite, strict CSP, HSTS, `/sw.js` default-deny firewall)*
+- **Live Backend API (Render):** [https://ydu-shield-api.onrender.com/api/v1/health](https://ydu-shield-api.onrender.com/api/v1/health) *(`ENV=production`, `TRUSTED_PROXY_HOPS=1`, `ALLOWED_ORIGINS=https://ydu-shield.vercel.app`, `45 req/min` IP rate limit)*
 
-The repository includes a Render Blueprint in `render.yaml` (`ENV=production`, `TRUSTED_PROXY_HOPS=1`), Vercel headers/rewrites in `vercel.json`, static-host fallback headers in `frontend/public/_headers`, and a pre-launch checklist in [ledger-verification.md](docs/ledger-verification.md). The Vercel rewrite targets `https://ydu-shield-api.onrender.com` as a placeholder; update that destination when deploying the backend, keep `VITE_API_URL` unset in production so requests remain same-origin and pass through the service-worker firewall, and set `ALLOWED_ORIGINS` to your deployed frontend origin.
+The repository includes a Render Blueprint in `render.yaml`, Vercel headers/rewrites in `vercel.json`, static-host fallback headers in `frontend/public/_headers`, and a verification checklist in [ledger-verification.md](docs/ledger-verification.md). Keep `VITE_API_URL` unset in production so all API requests remain same-origin and traverse the Service Worker firewall.
 
 ---
 
